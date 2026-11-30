@@ -48,13 +48,24 @@ git clone <repo-url> /opt/exam-scheduler
 chown -R examsvc:examsvc /opt/exam-scheduler
 ```
 
-项目零依赖，不需要 `pip install`。
+主推荐服务依赖 OR-Tools。为同一个 systemd 服务准备虚拟环境。
+
+```bash
+sudo -u examsvc /usr/bin/python3 -m venv /opt/exam-scheduler/.venv
+sudo -u examsvc /opt/exam-scheduler/.venv/bin/python -m pip install -r /opt/exam-scheduler/backend/requirements.txt
+```
 
 ### 3. 安装 systemd 单元
 
 ```bash
 cp /opt/exam-scheduler/deploy/exam-scheduler.service   /etc/systemd/system/
 cp /opt/exam-scheduler/deploy/exam-queue-mock.service  /etc/systemd/system/
+mkdir -p /etc/systemd/system/exam-scheduler.service.d
+cat > /etc/systemd/system/exam-scheduler.service.d/python.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/opt/exam-scheduler/.venv/bin/python -m backend.app.server --port 8765 --queue-api http://127.0.0.1:9000
+EOF
 systemctl daemon-reload
 systemctl enable --now exam-queue-mock exam-scheduler
 systemctl status exam-scheduler exam-queue-mock

@@ -1,7 +1,7 @@
 """检查项目目录与耦合规则库。
 
-**这是整个项目唯一需要业务人员修改的文件。**
-改完直接运行 `python main.py` 即可看到新的推荐结果，不需要动算法代码。
+新版检查目录来自 backend/config/medical_rules.sqlite3。
+下方原 Demo 目录保留，用于已有医嘱和旧编码请求。
 
 三个编辑区：
     1. EXAM_CATALOG  检查项目（科室、占用时长、是否需空腹）
@@ -28,7 +28,12 @@ lag_minutes 是"患者已经离开，但结果还没出来"的时长。
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import datetime
+from graphlib import TopologicalSorter
 from typing import Dict, List, Optional
+
+from test_mjh.candidates import catalog_payload, load_config_precedence
 
 from .models import Dependency, Exam, TimeWindow
 
@@ -109,6 +114,10 @@ EXAM_CATALOG: Dict[str, dict] = {
         "note": "需配合吹气，通常 5 岁以上可做",
     },
 }
+
+# 旧检查名称可能覆盖多个新版项目，只在有明确对应关系时迁移约束。
+EQUIVALENT_CODES = {"CBC": "EX01", "ECG": "EX30", "ECHO": "EX20", "US_ABD": "EX16", "PFT": "EX34"}
+RULES_WITH_NEW_CODES = {"R001", "R005", "R006"}
 
 # ---------------------------------------------------------------------------
 # 编辑区 2：耦合规则
@@ -195,7 +204,7 @@ REMIND_MIN_WAIT = 8.0      # 等待不足这个分钟数就不值得跑一趟取
 # ----------------------------------------------------------------------
 DEPARTMENTS = [
     {"code": "lab",  "name": "检验科", "prefix": "J",
-     "desc": "血常规、生化、炎症指标、尿常规",
+     "desc": "血常规、肝功能、炎症指标、尿常规",
      "exams": ["CBC", "BIO", "CRP", "MP_AB", "URINE"]},
     {"code": "ecg",  "name": "心电科", "prefix": "X",
      "desc": "心电图",
@@ -239,11 +248,114 @@ def _parse_hhmm(text: str) -> int:
     return hour * 60 + minute
 
 
-def build_catalog() -> Dict[str, Exam]:
-    return {
-        code: Exam(code=code, **spec)
-        for code, spec in EXAM_CATALOG.items()
+def build_catalog(*, include_legacy: bool = True) -> Dict[str, Exam]:
+    data = catalog_payload()
+    fasting = {row["exam_id"] for row in data["required_conditions"] if row["condition_id"] == "S01"}
+    fasting.add(EQUIVALENT_CODES["US_ABD"])
+    exams = {
+        row["exam_id"]: Exam(row["exam_id"], row["name"], row["department"], row["service_minutes"],
+                            requires_fasting=row["exam_id"] in fasting)
+        for row in data["exams"]
     }
+    if include_legacy:
+        exams.update((code, Exam(code=code, **spec)) for code, spec in EXAM_CATALOG.items())
+    return exams
+
+
+def exam_checks() -> dict:
+    data = catalog_payload()
+    return {
+        "conditions": data["conditions"],
+        "required_conditions": data["required_conditions"],
+        "prerequisite_checks": [row for row in data["prerequisites"] if row["before_exam_id"] is None],
+    }
+
+
+def normalize_checks(states=None, confirmed=None):
+    data = catalog_payload()
+    condition_ids = {condition["condition_id"] for condition in data["conditions"]}
+    rule_ids = {rule["rule_id"] for rule in data["prerequisites"]}
+    states = {} if states is None else states
+    confirmed = [] if confirmed is None else confirmed
+    if not isinstance(states, dict) or any(code not in condition_ids or (value is not None and type(value) is not bool)
+                                           for code, value in states.items()):
+        raise ValueError("检查准备条件需要填写有效的状态编码及确认结果")
+    if not isinstance(confirmed, (list, tuple)) or any(not isinstance(code, str) or code not in rule_ids
+                                                      for code in confirmed):
+        raise ValueError("前置确认需要填写有效的规则编码")
+    return {code: value for code, value in states.items() if value is not None}, list(dict.fromkeys(confirmed))
+
+
+def _readiness_issues(codes, states, confirmed, catalog):
+    data = exam_checks()
+    condition_names = {row["condition_id"]: row["name"] for row in data["conditions"]}
+    selected = set(codes)
+    required = [(row["exam_id"], row["condition_id"]) for row in data["required_conditions"]]
+    if states.get("S01") is False:
+        # 旧目录中的空腹标记只有在明确非空腹时才触发。
+        required.extend((code, "S01") for code in codes if catalog[code].requires_fasting)
+    for code, condition in dict.fromkeys(required):
+        if code in selected and states.get(condition) is not True:
+            status = "待确认" if condition not in states else "当前未满足"
+            yield code, f"「{catalog[code].name}」的准备条件「{condition_names[condition]}」{status}"
+    for row in data["prerequisite_checks"]:
+        code = row["after_exam_id"]
+        if code in selected and row["rule_id"] not in confirmed:
+            yield code, f"「{catalog[code].name}」尚未确认前置记录「{row['before_node']}」（{row['timing']}）"
+
+
+def readiness_conflicts(codes, states, confirmed, catalog):
+    return [reason for _, reason in _readiness_issues(codes, states, confirmed, catalog)]
+
+
+def window_blockers(codes, catalog, *, now: datetime, call_offsets=None) -> Dict[str, List[str]]:
+    selected = set(codes)
+    issues: Dict[str, List[str]] = {}
+    minute = now.hour * 60 + now.minute + (now.second + now.microsecond / 1_000_000) / 60
+    for window in build_windows():
+        if window.exam not in selected:
+            continue
+        offset = max(0, (call_offsets or {}).get(window.exam, 0))
+        if minute + offset <= window.close_minute:
+            continue
+        span = "–".join(f"{t // 60:02d}:{t % 60:02d}" for t in (window.open_minute, window.close_minute))
+        reason = "已超过当天开放时间窗" if minute > window.close_minute else "现在取号，预计叫到时已超过当天开放时间窗"
+        issues.setdefault(window.exam, []).append(f"「{catalog[window.exam].name}」{reason}（{span}），请联系科室另约时段")
+    return issues
+
+
+def exam_blockers(codes, states, confirmed, catalog, *, now: datetime, fasting=True) -> Dict[str, List[str]]:
+    """按项目列出已过时间窗、准备和互斥问题。"""
+    selected = set(codes)
+    issues = window_blockers(codes, catalog, now=now)
+    readiness = {**states, "S01": False} if not fasting else states
+    for code, reason in _readiness_issues(codes, readiness, confirmed, catalog):
+        issues.setdefault(code, []).append(f"{reason}，请联系开单医生核实并更新医嘱")
+    for a, b, reason in mutex_pairs():
+        if a in selected and b in selected:
+            message = f"「{catalog[a].name}」与「{catalog[b].name}」互斥（{reason}），请联系开单医生复核医嘱"
+            for code in (a, b):
+                issues.setdefault(code, []).append(message)
+    return issues
+
+
+def blocked_in_dependency_order(codes, dependencies, blockers, catalog):
+    """把已有阻断传给同单的后置检查，按前置优先的次序返回全部受影响项目。"""
+    ordered = sorted(codes, key=lambda code: not any("时间窗" in msg for msg in blockers.get(code, ())))
+    parents = {code: [] for code in ordered}
+    for dep in dependencies:
+        if dep.before in parents and dep.after in parents:
+            parents[dep.after].append(dep.before)
+    deferred = []
+    for code in TopologicalSorter(parents).static_order():
+        for before in dict.fromkeys(parents[code]):
+            if before in blockers:
+                reason = f"需先安排「{catalog[before].name}」。{blockers[before][0]}"
+                if reason not in blockers.setdefault(code, []):
+                    blockers[code].append(reason)
+        if code in blockers:
+            deferred.append(code)
+    return deferred
 
 
 def build_dependencies() -> List[Dependency]:
@@ -251,16 +363,54 @@ def build_dependencies() -> List[Dependency]:
     for rule in RULES:
         if rule.get("type") != "before":
             continue
-        deps.append(
-            Dependency(
-                rule_id=rule.get("id", ""),
-                before=rule["before"],
-                after=rule["after"],
-                lag_minutes=float(rule.get("lag_minutes", 0)),
-                reason=rule.get("reason", ""),
-            )
+        dependency = Dependency(
+            rule_id=rule.get("id", ""),
+            before=rule["before"],
+            after=rule["after"],
+            lag_minutes=float(rule.get("lag_minutes", 0)),
+            reason=rule.get("reason", ""),
         )
+        deps.append(dependency)
+        if dependency.rule_id in RULES_WITH_NEW_CODES:
+            deps.append(replace(dependency, rule_id=f"{dependency.rule_id}-EX",
+                                before=EQUIVALENT_CODES[dependency.before], after=EQUIVALENT_CODES[dependency.after]))
+    data = catalog_payload()
+    direct = [row for row in data["prerequisites"] if row["before_exam_id"] and not row["rule_id"].startswith("EP-")]
+    records = data["exam_precedence"]
+    config = load_config_precedence({exam["exam_id"] for exam in data["exams"]},
+                                    {row["rule_id"] for row in [*data["prerequisites"], *records]})
+    deps.extend(Dependency(row["rule_id"], row["before_exam_id"], row["after_exam_id"], reason=row["timing"])
+                for row in direct)
+    deps.extend(Dependency(
+        row["rule_id"], row["before_exam_id"], row["after_exam_id"], reason=row.get("note", ""),
+        requires_prior_result=bool(row.get("requires_prior_result")),
+        recommended_gap_minutes=row.get("recommended_gap_minutes"),
+    ) for row in [*records, *config])
     return deps
+
+
+def dependencies_for(codes, completed=(), confirmed=()) -> List[Dependency]:
+    """解析同单先后规则，并兼容待检或已完成的旧、新前置编码。"""
+    selected = set(codes)
+    previous = set(completed)
+    confirmed = set(confirmed)
+    equivalents = {**EQUIVALENT_CODES, **{new: old for old, new in EQUIVALENT_CODES.items()}}
+    active = []
+    for dependency in build_dependencies():
+        if dependency.after not in selected:
+            continue
+        before = dependency.before
+        equivalent = equivalents.get(before)
+        if before not in selected and equivalent in selected:
+            before = equivalent
+        if before not in selected and not dependency.requires_prior_result:
+            continue
+        if before not in selected and dependency.rule_id in confirmed:
+            continue
+        if before not in selected and before not in previous and equivalent in previous:
+            before = equivalent
+        active.append(replace(dependency, before=before))
+    return active
 
 
 def build_windows() -> List[TimeWindow]:
@@ -268,15 +418,16 @@ def build_windows() -> List[TimeWindow]:
     for rule in RULES:
         if rule.get("type") != "window":
             continue
-        windows.append(
-            TimeWindow(
-                rule_id=rule.get("id", ""),
-                exam=rule["exam"],
-                open_minute=_parse_hhmm(rule["start"]),
-                close_minute=_parse_hhmm(rule["end"]),
-                reason=rule.get("reason", ""),
-            )
+        window = TimeWindow(
+            rule_id=rule.get("id", ""),
+            exam=rule["exam"],
+            open_minute=_parse_hhmm(rule["start"]),
+            close_minute=_parse_hhmm(rule["end"]),
+            reason=rule.get("reason", ""),
         )
+        windows.append(window)
+        if window.rule_id in RULES_WITH_NEW_CODES:
+            windows.append(replace(window, rule_id=f"{window.rule_id}-EX", exam=EQUIVALENT_CODES[window.exam]))
     return windows
 
 
@@ -324,14 +475,14 @@ def validate() -> List[str]:
     """规则库自检，返回问题清单（空列表表示通过）。"""
     problems: List[str] = []
 
-    codes = set(EXAM_CATALOG)
+    catalog = build_catalog()
+    codes = set(catalog)
     seen_ids: set[str] = set()
 
-    for code, spec in EXAM_CATALOG.items():
-        for key in ("name", "department", "service_minutes"):
-            if key not in spec:
-                problems.append(f"检查项目 {code} 缺少字段 {key}")
-        if spec.get("service_minutes", 0) <= 0:
+    for code, exam in catalog.items():
+        if not exam.name or exam.department not in DEPT_BY_NAME:
+            problems.append(f"检查项目 {code} 的名称或科室无效")
+        if not exam.service_minutes or exam.service_minutes <= 0:
             problems.append(f"检查项目 {code} 的 service_minutes 必须为正")
 
     edges: Dict[str, List[str]] = {code: [] for code in codes}
@@ -353,9 +504,6 @@ def validate() -> List[str]:
                 problems.append(f"规则 {rid} 的前置项目与后置项目相同：{before}")
             if float(rule.get("lag_minutes", 0)) < 0:
                 problems.append(f"规则 {rid} 的 lag_minutes 不能为负")
-            if before in edges and after in edges and before != after:
-                edges[before].append(after)
-
         elif rtype == "window":
             exam = rule.get("exam")
             if exam not in codes:
@@ -376,6 +524,9 @@ def validate() -> List[str]:
         else:
             problems.append(f"规则 {rid} 的 type 无法识别：{rtype!r}")
 
+    for dependency in build_dependencies():
+        if dependency.before in codes and dependency.after in codes:
+            edges[dependency.before].append(dependency.after)
     cycle = find_cycle(edges)
     if cycle:
         problems.append("前置依赖存在环，无法排定顺序：" + " → ".join(cycle))

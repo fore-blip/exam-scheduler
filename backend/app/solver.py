@@ -77,6 +77,7 @@ class ExamScheduler:
         ticket_block: Optional[Sequence[str]] = None,
     ) -> None:
         self.exams: List[Exam] = list(exams)
+        self.dependencies = list(dependencies)
         self.estimator = estimator
         self.start_time = float(start_time)
         self.completed: Dict[str, float] = dict(completed or {})
@@ -99,7 +100,7 @@ class ExamScheduler:
         self._external: Dict[int, List[Tuple[str, float]]] = {i: [] for i in range(len(self.exams))}
         self._missing: List[str] = []
 
-        for dep in dependencies:
+        for dep in self.dependencies:
             if dep.after not in self._index:
                 continue
             target = self._index[dep.after]
@@ -236,6 +237,8 @@ class ExamScheduler:
         # 3a) 无号但同科室刚做完：一次到场可以顺带完成（检验科一次采血做多项）
         if same_finish is not None and travel <= 1e-9:
             start = max(max(now, release), same_finish)
+            if window is not None:
+                start = max(start, window[0])
             if window is not None and start > window[1] + 1e-9:
                 return None
             return _Candidate(

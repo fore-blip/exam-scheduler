@@ -39,6 +39,8 @@ class Prescription:
     status: str = "pending"    # pending=待开单 / issued=已开单 / done=已完成
     created_at: Optional[datetime] = None
     note: str = ""
+    states: Dict[str, bool] = field(default_factory=dict)
+    confirmed_prerequisites: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -51,6 +53,8 @@ class Prescription:
             "status": self.status,
             "created_at": self.created_at.strftime("%H:%M") if self.created_at else "",
             "note": self.note,
+            "states": dict(self.states),
+            "confirmed_prerequisites": list(self.confirmed_prerequisites),
         }
 
 
@@ -102,6 +106,8 @@ class Dependency:
     after: str
     lag_minutes: float = 0.0
     reason: str = ""
+    requires_prior_result: bool = True
+    recommended_gap_minutes: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +188,19 @@ class Plan:
     # 展示层据此把路线切成「已挂号 / 未挂号」两段，求解本身不依赖这个字段。
     block_split: int = 0
 
+    # 未能排入当前时段的项目单独给出顺序与原因，不为其虚构执行时刻。
+    deferred: List[dict] = field(default_factory=list)
+    subset_status: str = ""
+
+    @property
+    def route_status(self) -> str:
+        if self.deferred:
+            return self.subset_status if self.steps else "ORDER_ONLY"
+        return self.status
+
+    def recommended_order(self) -> List[str]:
+        return self.order() + [item["code"] for item in self.deferred]
+
     @property
     def total_minutes(self) -> float:
         return self.steps[-1].finish_at if self.steps else 0.0
@@ -204,7 +223,9 @@ class Plan:
             "total_minutes": round(self.total_minutes, 1),
             "total_wait_minutes": round(self.total_wait, 1),
             "total_idle_minutes": round(self.total_idle, 1),
-            "order": self.order(),
+            "order": self.recommended_order(),
+            "route_status": self.route_status,
+            "deferred": self.deferred,
             "steps": [
                 {
                     "code": s.exam.code,

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>门诊检查路线规划</title>
-<link rel="stylesheet" href="/style.css?v=20261104-1745">
+<link rel="stylesheet" href="/style.css?v=20261130-routes">
 </head>
 <body>
 
@@ -17,9 +17,10 @@
         <p id="subtle">正在加载…</p>
       </div>
     </div>
-    <nav class="viewtabs" id="viewTabs">
+    <nav class="viewtabs" id="viewTabs" aria-label="系统导航">
       <a data-view="user" href="/">患者端</a>
       <a data-view="doctor" href="/doctor">医生端</a>
+      <a data-view="queues" href="/queues">模拟叫号</a>
     </nav>
   </div>
 </header>
@@ -103,19 +104,20 @@
       <a href="/">← 返回我的就诊</a>
       <span>挂号</span>
       <span class="spacer"></span>
-      <span class="hint" id="ticketCrumbHint">按推荐顺序挂号可减少等待</span>
+      <span class="hint" id="ticketCrumbHint"></span>
     </nav>
 
     <section class="panel">
       <div class="panel-head">
         <h2>需要挂号的检查</h2>
-        <span class="hint">每项一个号；同一科室连取会拿到相邻号</span>
         <span class="spacer"></span>
         <span class="hint" id="ticketCount">已选 0 项</span>
       </div>
 
+      <p class="tk-guide">左侧编号是推荐顺序。可按自己的顺序点选，受限项目会显示原因。</p>
       <div class="tk-list" id="tkList"></div>
-      <div class="tk-hint" id="tkHint" hidden></div>
+      <p class="tk-guide" id="tkSelectedOrder" aria-live="polite" hidden></p>
+      <div class="tk-hint" id="tkHint" role="status" hidden></div>
 
       <div class="actions">
         <button class="btn primary" id="tkSubmit" disabled>确认挂号</button>
@@ -162,6 +164,7 @@
           <span class="hint" id="pickCount">已选 0 项</span>
         </div>
         <div class="exam-grid" id="examPick"></div>
+        <div id="examChecks" class="exam-checks" hidden></div>
         <div class="actions">
           <button class="btn primary" id="issue" disabled>开具检查单</button>
         </div>
@@ -169,31 +172,33 @@
     </section>
   </section>
 
+  <section id="viewQueues" hidden></section>
+
   <!-- 路径不存在 -->
   <section class="panel" id="viewNotFound" hidden>
     <div class="empty">
       <b>页面不存在</b>
-      <p>请从 <a href="/">患者端</a> 或 <a href="/doctor">医生端</a> 进入。</p>
+      <p>请通过顶部导航选择页面。</p>
     </div>
   </section>
 </main>
 
-<div class="build" id="buildTag">build 20261104-1745</div>
+<div class="build" id="buildTag">build 20261130-cpsat</div>
 
 <div class="toast" id="toast"></div>
 
 <!-- 挂号顺序确认弹窗 -->
-<div class="modal" id="orderModal" hidden>
+<div class="modal" id="orderModal" role="dialog" aria-modal="true" aria-labelledby="orderModalTitle" hidden>
   <div class="modal-card">
-    <h3>您当前的挂号可能不是最优顺序</h3>
+    <h3 id="orderModalTitle">按您选择的顺序挂号？</h3>
     <p id="orderModalText"></p>
     <div class="modal-actions">
       <button class="btn" id="orderCancel">重新选择</button>
-      <button class="btn primary" id="orderConfirm">仍要继续挂号</button>
+      <button class="btn primary" id="orderConfirm">按所选顺序挂号</button>
     </div>
   </div>
 </div>
 
-<script src="/app.js?v=20261104-1745"></script>
+<script src="/app.js?v=20261130-routes"></script>
 </body>
 </html>

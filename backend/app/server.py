@@ -1,10 +1,9 @@
 """本地演示服务器。
 
-只用 Python 标准库，不依赖 Flask / FastAPI，避免装包。
-算法仍由 service.py 提供，规则库依然只有 rules.py 一处。
+HTTP 服务使用 Python 标准库，路线优化使用 OR-Tools CP-SAT。
 
 启动：
-    python webapp.py
+    python -m backend.app.server
 然后浏览器打开终端里打印的地址（默认 http://127.0.0.1:8765）。
 """
 
@@ -19,10 +18,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List
 from urllib.parse import urlparse
 
+from simulator.queue_mock import DASHBOARD
+
 from . import data_source
 from . import prescriptions
 from . import rules as rules_mod
 from . import service
+from .models import DepartmentState
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STATIC_DIR = os.path.join(BASE_DIR, "frontend")
@@ -33,13 +35,14 @@ def _hhmm(minute: int) -> str:
     return f"{minute // 60:02d}:{minute % 60:02d}"
 
 
-def _iso(moment) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+def _iso(moment: datetime) -> str:
+    return moment.isoformat()
 
 
 def build_departments_payload() -> Dict[str, Any]:
     """挂号科室列表：患者端选科室、医生端做导航都用这一份。"""
-    states = data_source.get_snapshot(data_source.SNAPSHOT_TIME)
+    states = data_source.get_snapshot(data_source.planning_now())
+    catalog = rules_mod.build_catalog(include_legacy=False)
     out = []
     for cfg in rules_mod.DEPARTMENTS:
         st = states.get(cfg["name"])
@@ -48,7 +51,7 @@ def build_departments_payload() -> Dict[str, Any]:
             "name": cfg["name"],
             "prefix": cfg["prefix"],
             "desc": cfg["desc"],
-            "exams": list(cfg["exams"]),
+            "exams": [exam.code for exam in catalog.values() if exam.department == cfg["name"]],
             # 待诊人数按本科室的挂号记录算，不是检查队列
             "waiting": prescriptions.waiting_count(cfg["code"]),
             # 检查队列现状，帮患者判断哪个科室现在不挤
@@ -60,10 +63,11 @@ def build_departments_payload() -> Dict[str, Any]:
 
 def build_snapshot_payload() -> Dict[str, Any]:
     """只返回队列快照，供前端做高频轮询（比整份 catalog 轻）。"""
-    states = data_source.get_snapshot(data_source.SNAPSHOT_TIME)
+    now = data_source.planning_now()
+    states = data_source.get_snapshot(now)
     status = data_source.last_status()
     return {
-        "snapshot_time": _iso(data_source.SNAPSHOT_TIME),
+        "snapshot_time": _iso(now),
         "server_time": datetime.now().strftime("%H:%M:%S"),
         "status": status,
         "departments": [
@@ -82,11 +86,12 @@ def build_snapshot_payload() -> Dict[str, Any]:
 
 def build_catalog_payload() -> Dict[str, Any]:
     catalog = rules_mod.build_catalog()
-    now = data_source.SNAPSHOT_TIME
+    now = data_source.planning_now()
     states = data_source.get_snapshot(now)
     deps = rules_mod.build_dependencies()
     windows = rules_mod.build_windows()
     request = data_source.get_patient_request()
+    checks = rules_mod.exam_checks()
 
     return {
         "snapshot_time": _iso(now),
@@ -104,6 +109,13 @@ def build_catalog_payload() -> Dict[str, Any]:
             }
             for dept, st in sorted(states.items(), key=lambda kv: -kv[1].wait_minutes)
         ],
+        **checks,
+        "recommendation_algorithm": "CP-SAT",
+        "legacy_exams": [
+            {"code": exam.code, "name": exam.name, "department": exam.department,
+             "service_minutes": exam.service_minutes, "requires_fasting": exam.requires_fasting}
+            for code, exam in catalog.items() if code in rules_mod.EXAM_CATALOG
+        ],
         "exams": [
             {
                 "code": e.code,
@@ -115,7 +127,7 @@ def build_catalog_payload() -> Dict[str, Any]:
                 "requires": [
                     {"code": d.before, "lag": d.lag_minutes, "reason": d.reason}
                     for d in deps
-                    if d.after == e.code
+                    if d.after == e.code and d.requires_prior_result
                 ],
                 "window": next(
                     (
@@ -130,18 +142,18 @@ def build_catalog_payload() -> Dict[str, Any]:
                     None,
                 ),
             }
-            for e in catalog.values()
+            for code, e in catalog.items() if code not in rules_mod.EXAM_CATALOG
         ],
     }
 
 
-def build_recommend_payload(body: Dict[str, Any]) -> Dict[str, Any]:
+def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None,
+                            states: Dict[str, DepartmentState] | None = None) -> Dict[str, Any]:
+    if now is None:
+        now = data_source.planning_now()
     patient_id = str(body.get("patient_id") or "").strip()
     codes = [str(c) for c in (body.get("codes") or [])]
-    fasting = bool(body.get("fasting", True))
-
-    # 用户端只按医嘱执行，不自选项目
-    patient = None
+    # 已挂号就诊以医生确认的条件和实际发放的号码为准。
     if patient_id:
         patient = prescriptions.get_patient(patient_id)
         rx = prescriptions.get_by_patient(patient_id)
@@ -149,46 +161,58 @@ def build_recommend_payload(body: Dict[str, Any]) -> Dict[str, Any]:
             return {
                 "feasible": False,
                 "status": "NO_PRESCRIPTION",
-                "snapshot_time": _iso(data_source.SNAPSHOT_TIME),
+                "algorithm": "CP-SAT",
+                "snapshot_time": _iso(now),
                 "total_minutes": 0.0, "total_wait": 0.0, "total_idle": 0.0,
-                "order": [], "steps": [], "reminders": [], "comparison": {},
+                "order": [], "steps": [], "deferred": [], "route_status": "EMPTY",
+                "reminders": [], "comparison": {},
                 "conflicts": [f"患者「{patient_id}」还没有医嘱，请先在医生端完成开单"],
                 "notes": [],
             }
         codes = list(rx.items)
+        preparation = rx.states
+        confirmed = rx.confirmed_prerequisites
+        fasting = preparation.get("S01", True)
+        tickets = patient["tickets"]
+    else:
+        fasting = bool(body.get("fasting", True))
+        try:
+            preparation, confirmed = rules_mod.normalize_checks(body.get("states"), body.get("confirmed"))
+        except ValueError as exc:
+            raise service.RequestError(str(exc)) from exc
+        if "fasting" in body:
+            preparation.setdefault("S01", fasting)
+        tickets = body.get("tickets") or {}
+    if states is None:
+        states = data_source.get_snapshot(now)
 
-    tickets = {str(k): int(v) for k, v in (body.get("tickets") or {}).items()
-               if v not in (None, "")}
-    # 患者自己挂过的号优先：这是既成事实，不能因为请求没带就当成没挂
-    if patient:
-        for code, number in (patient.get("tickets") or {}).items():
-            tickets.setdefault(code, int(number))
-    now = data_source.SNAPSHOT_TIME
-    states = data_source.get_snapshot(now)
-
-    plan = service.recommend(codes, now=now, states=states, fasting=fasting, tickets=tickets)
+    plan = service.recommend(codes, now=now, states=states, fasting=fasting, tickets=tickets,
+                             preparation=preparation, confirmed=confirmed)
 
     comparison: Dict[str, Any] = {}
     if plan.feasible:
         raw = service.compare_baselines(
             codes, medical_order=codes, now=now, states=states, fasting=fasting,
-            tickets=tickets,
+            tickets=tickets, preparation=preparation, confirmed=confirmed, plan=plan,
         )
         for name, other in raw.items():
             comparison[name] = (
                 None if other is None or not other.feasible else round(other.total_minutes, 1)
             )
 
-    reasons = service.explain_steps(plan, states) if plan.feasible else []
+    reasons = service.explain_steps(plan, states)
 
     return {
         "feasible": plan.feasible,
         "status": plan.status,
+        "route_status": plan.route_status,
+        "algorithm": "CP-SAT",
         "snapshot_time": _iso(now),
         "total_minutes": round(plan.total_minutes, 1),
         "total_wait": round(plan.total_wait, 1),
         "total_idle": round(plan.total_idle, 1),
-        "order": plan.order(),
+        "order": plan.recommended_order(),
+        "deferred": [{**item, "ticket": tickets.get(item["code"])} for item in plan.deferred],
         # 前 N 步属于「已挂号块」。0 表示没有已挂号项，整条路线是单一最优序列。
         "ticket_block_size": plan.block_split,
         "steps": [
@@ -228,16 +252,22 @@ def build_tickets_payload(patient_id: str) -> Dict[str, Any]:
     if patient is None:
         raise KeyError(patient_id)
 
-    plan = build_recommend_payload({"patient_id": patient_id})
+    now = data_source.planning_now()
+    states = data_source.get_snapshot(now)
+    plan = build_recommend_payload({"patient_id": patient_id}, now=now, states=states)
     order = [str(c) for c in (plan.get("order") or [])]
     catalog = rules_mod.build_catalog()
-    states = data_source.get_snapshot(data_source.SNAPSHOT_TIME)
     taken_map = patient.get("tickets") or {}
-    deps = rules_mod.build_dependencies()
-    plan_items = set(prescriptions.items_of(patient_id))
+    prescription = prescriptions.get_by_patient(patient_id)
+    codes = prescription.items if prescription else []
+    plan_items = set(codes)
+    confirmed = prescription.confirmed_prerequisites if prescription else ()
+    deps = rules_mod.dependencies_for(codes, confirmed=confirmed)
+    blocked = prescriptions.ticket_blockers(prescription, catalog, states, now=now)
+    route_notes = {entry["code"]: entry["reasons"] for entry in plan.get("deferred", [])}
 
     exams: List[Dict[str, Any]] = []
-    for code in prescriptions.items_of(patient_id):
+    for code in codes:
         exam = catalog.get(code)
         if exam is None:
             continue
@@ -250,10 +280,8 @@ def build_tickets_payload(patient_id: str) -> Dict[str, Any]:
                 and st.service_minutes):
             call_eta = round((next_ticket - st.serving_no) * st.service_minutes, 1)
         # 还没挂号的前置：必须先挂它们才能挂这一项（挂号页据此锁定选择）
-        requires = [
-            d.before for d in deps
-            if d.after == code and d.before in plan_items and d.before != code
-        ]
+        prerequisites = list(dict.fromkeys(d.before for d in deps if d.after == code and d.before != code))
+        requires = [before for before in prerequisites if before in plan_items]
         exams.append({
             "code": code,
             "name": exam.name,
@@ -269,6 +297,9 @@ def build_tickets_payload(patient_id: str) -> Dict[str, Any]:
             "taken": taken is not None,
             "requires": requires,
             "requires_open": [c for c in requires if c not in taken_map],
+            "requires_absent": [before for before in prerequisites if before not in plan_items],
+            "ticket_blockers": blocked.get(code, []),
+            "route_notes": route_notes.get(code, []),
             "order": (order.index(code) + 1) if code in order else None,
         })
 
@@ -276,6 +307,7 @@ def build_tickets_payload(patient_id: str) -> Dict[str, Any]:
     exams.sort(key=lambda x: (x["taken"], x["order"] or 999))
     return {
         "patient": patient,
+        "snapshot_time": _iso(now),
         "recommended_order": order,
         "remaining": len([e for e in exams if not e["taken"]]),
         "travel_minutes": rules_mod.TRAVEL_MINUTES,
@@ -318,6 +350,14 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
     def do_GET(self) -> None:
         route = urlparse(self.path).path
+        if route == "/queues/dashboard.html":
+            self._send(200, DASHBOARD.encode("utf-8"), "text/html; charset=utf-8")
+            return
+
+        if route == "/queue/snapshot":
+            self._send_json(*data_source.queue_dashboard_request("snapshot"))
+            return
+
         if route == "/api/catalog":
             try:
                 self._send_json(200, build_catalog_payload())
@@ -400,7 +440,7 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_static(name)
             return
 
-        # 前端是单页应用：/doctor、/doctor/lab、/patient 这类无扩展名路径
+        # 前端是单页应用：/doctor、/doctor/lab、/patient、/queues 等无扩展名路径
         # 直接返回 index.html，由前端按 location.pathname 决定渲染哪一页。
         if "." not in os.path.basename(route):
             self._serve_static("index.html")
@@ -413,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
         is_ticket_route = route.startswith("/api/patient/") and route.endswith("/tickets")
         if not is_ticket_route and route not in (
                 "/api/recommend", "/api/take", "/api/register",
-                "/api/prescription", "/api/prescription/reset"):
+                "/api/prescription", "/api/prescription/reset", "/queue/event", "/queue/reset"):
             self._send_json(404, {"error": "未找到该路径"})
             return
 
@@ -423,6 +463,13 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except json.JSONDecodeError:
             self._send_json(400, {"error": "请求体不是合法 JSON"})
+            return
+
+        if route in ("/queue/event", "/queue/reset"):
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "请求体应为对象"})
+                return
+            self._send_json(*data_source.queue_dashboard_request(route.rsplit("/", 1)[1], body))
             return
 
         # 挂号：按 items 的先后顺序逐个取号，这个顺序就是「挂号顺序」
@@ -466,7 +513,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 rx = prescriptions.issue(patient_id, items, doctor,
-                                         dept_code=dept_code or None)
+                                         dept_code=dept_code or None,
+                                         states=body.get("states"), confirmed=body.get("confirmed"))
             except PermissionError as exc:
                 self._send_json(403, {"error": str(exc)})
                 return
@@ -509,8 +557,18 @@ def main() -> None:
                         help="不连数据源，改用本地写死的队列数据")
     parser.add_argument("--cache-ttl", type=float, default=None,
                         help="队列快照在服务端缓存多少秒，默认 2.0；设 0 可每次实时拉取")
+    parser.add_argument("--demo-time", metavar="HH:MM", help="将规划时刻固定在当天指定时分，默认使用本机当前时间")
     parser.add_argument("--open", action="store_true", help="启动后自动打开浏览器")
     args = parser.parse_args()
+    try:
+        data_source.DEMO_TIME = datetime.strptime(args.demo_time, "%H:%M").time() if args.demo_time else None
+    except ValueError:
+        parser.error("--demo-time 需要有效的 24 小时时分，例如 09:05")
+
+    try:
+        from ortools.sat.python import cp_model  # noqa: F401
+    except ImportError as exc:
+        parser.exit(1, f"无法加载 CP-SAT（{exc}）。请先运行 python -m pip install -r backend/requirements.txt。\n")
 
     problems = rules_mod.validate()
     if problems:

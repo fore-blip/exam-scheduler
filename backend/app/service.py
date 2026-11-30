@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import rules as rules_mod
+from .cp_sat import CpSatExamScheduler
 from .estimator import QueueEstimator
 from .models import DepartmentState, Exam, Plan, TicketReminder, TimeWindow
 from .solver import ExamScheduler
@@ -20,7 +21,7 @@ class RequestError(ValueError):
     """请求本身不合法（项目不存在、科室缺快照等）。"""
 
 
-def _shift_windows(windows: Sequence[TimeWindow], now_minute: int) -> List[TimeWindow]:
+def _shift_windows(windows: Sequence[TimeWindow], now_minute: float) -> List[TimeWindow]:
     """把「距 00:00 的绝对分钟」换算成「距快照时刻的相对分钟」。"""
     return [
         replace(w, open_minute=w.open_minute - now_minute, close_minute=w.close_minute - now_minute)
@@ -87,8 +88,10 @@ def _prepare(
     drain_rate: float = rules_mod.DEFAULT_DRAIN_RATE,
     start_offset: float = 0.0,
     tickets: Optional[Dict[str, int]] = None,
-) -> Tuple[Optional[ExamScheduler], Optional[Plan]]:
-    """校验请求并构造求解器。返回 (scheduler, blocking_plan)，二者恰有一个为 None。"""
+    preparation: Optional[Dict[str, bool]] = None,
+    confirmed: Sequence[str] = (),
+) -> Tuple[CpSatExamScheduler, Dict[str, List[str]]]:
+    """校验输入，保留每个受阻项目的原因，供剩余医嘱独立求解。"""
     rules_mod.assert_valid()
     catalog = rules_mod.build_catalog()
 
@@ -116,28 +119,9 @@ def _prepare(
     # 代价是多等一会儿。具体由 solver 的 missed 分支按现场排队重算，
     # 提示信息由 _build_notes 统一给出。
 
-    # 准备条件：未空腹时需空腹的项目无法执行——报冲突而非自动跳过（方案 §2.2）
-    fasting_blocked = [e for e in exams if e.requires_fasting and not fasting]
-    if fasting_blocked:
-        return None, Plan(
-            feasible=False,
-            status="INFEASIBLE",
-            conflicts=[
-                "患者当前非空腹，以下检查需空腹才能进行："
-                + "、".join(f"{e.name}（{e.department}）" for e in fasting_blocked)
-                + "。请确认是否改为另约时段。"
-            ],
-        )
-
-    # 项目互斥：命中即交临床确认，不擅自删医嘱
-    present = set(codes)
-    mutex_hits = [
-        f"「{catalog[a].name}」与「{catalog[b].name}」互斥：{reason}"
-        for a, b, reason in rules_mod.mutex_pairs()
-        if a in present and b in present
-    ]
-    if mutex_hits:
-        return None, Plan(feasible=False, status="INFEASIBLE", conflicts=mutex_hits)
+    readiness, confirmed = rules_mod.normalize_checks(preparation, tuple(confirmed))
+    blockers = rules_mod.exam_blockers(codes, readiness, confirmed, catalog,
+                                       now=now + timedelta(minutes=start_offset), fasting=fasting)
 
     missing_dept = sorted({e.department for e in exams if e.department not in states})
     if missing_dept:
@@ -145,25 +129,32 @@ def _prepare(
 
     estimator = QueueEstimator(states.values(), drain_rate=drain_rate,
                                buffer=rules_mod.ESTIMATE_BUFFER)
-    windows = _shift_windows(rules_mod.build_windows(), now.hour * 60 + now.minute)
+    now_minute = now.hour * 60 + now.minute + (now.second + now.microsecond / 1_000_000) / 60
+    windows = _shift_windows(rules_mod.build_windows(), now_minute)
 
-    dependencies = rules_mod.build_dependencies()
-    block, pulled = split_ticket_block(exams, dependencies, clean_tickets, completed or {})
+    dependencies = rules_mod.dependencies_for(codes, completed or {}, confirmed)
+    for dep in dependencies:
+        if dep.before not in codes and dep.before not in (completed or {}):
+            reason = f"「{catalog[dep.after].name}」缺少前置检查「{catalog[dep.before].name}」，请联系医生核对医嘱或前置结果。"
+            if reason not in blockers.setdefault(dep.after, []):
+                blockers[dep.after].append(reason)
+    scheduler = _make_scheduler(exams, dependencies, windows, estimator, start_offset,
+                                completed or {}, clean_tickets)
+    return scheduler, blockers
 
-    scheduler = ExamScheduler(
-        exams,
-        dependencies,
-        windows,
-        estimator,
-        start_time=start_offset,
-        completed=completed or {},
-        tickets=clean_tickets,
-        travel_minutes=rules_mod.TRAVEL_MINUTES,
+
+def _make_scheduler(exams, dependencies, windows, estimator, start_time, completed, tickets):
+    codes = {exam.code for exam in exams}
+    tickets = {code: number for code, number in tickets.items() if code in codes}
+    block, pulled = split_ticket_block(exams, dependencies, tickets, completed)
+    scheduler = CpSatExamScheduler(
+        exams, dependencies, windows, estimator, start_time=start_time,
+        completed=completed, tickets=tickets, travel_minutes=rules_mod.TRAVEL_MINUTES,
         ticket_block=block,
     )
-    scheduler.pulled_prereqs = pulled      # 供 recommend 生成说明
-    scheduler.ticket_codes = [e.code for e in exams if e.code in clean_tickets]
-    return scheduler, None
+    scheduler.pulled_prereqs = pulled
+    scheduler.ticket_codes = [exam.code for exam in exams if exam.code in tickets]
+    return scheduler
 
 
 def build_reminders(
@@ -285,14 +276,17 @@ def solve_with_best_block(
     demoted: List[str] = []
     dropped = False
 
-    if not plan.feasible and current:
+    if not plan.feasible and plan.status == "INFEASIBLE" and current:
         deadline = time.perf_counter() + 3.0
-        while current and not plan.feasible and time.perf_counter() < deadline:
+        while current and plan.status == "INFEASIBLE" and time.perf_counter() < deadline:
             best = None
             for cand in current:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    break
                 trial = [c for c in current if c != cand]
                 trial_plan = _solve_with_block(
-                    scheduler, block_of(trial), reference_order, min(time_limit, 1.5)
+                    scheduler, block_of(trial), reference_order, min(time_limit, 1.5, remaining)
                 )
                 if not trial_plan.feasible:
                     continue
@@ -305,20 +299,24 @@ def solve_with_best_block(
                 current = trial
                 demoted.append(cand)
                 break
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                break
             # 单项都救不回来：先把叫号最晚的退掉，再试下一轮
             latest = max(current, key=lambda c: _call_offset(scheduler, c) or 0.0)
             current = [c for c in current if c != latest]
             demoted.append(latest)
             plan = _solve_with_block(
-                scheduler, block_of(current), reference_order, min(time_limit, 2.0)
+                scheduler, block_of(current), reference_order, min(time_limit, 2.0, remaining)
             )
 
-    if not plan.feasible:
+    if plan.status == "INFEASIBLE" and current:
         scheduler.set_ticket_block(set())
         plan = scheduler.solve(reference_order=reference_order, time_limit=time_limit)
         dropped = plan.feasible
-    else:
+    elif plan.feasible:
         scheduler.set_ticket_block(block_of(current))
+        dropped = bool(codes and not current)
         # 试算过程中动过块，按最终块重算分段（只取前缀，不重解）
         split = 0
         for step in plan.steps:
@@ -343,6 +341,8 @@ def recommend(
     start_offset: float = 0.0,
     time_limit: float = rules_mod.SOLVER_TIME_LIMIT,
     tickets: Optional[Dict[str, int]] = None,
+    preparation: Optional[Dict[str, bool]] = None,
+    confirmed: Sequence[str] = (),
 ) -> Plan:
     """给出最优检查顺序。
 
@@ -359,27 +359,73 @@ def recommend(
     tickets          : 患者已取的号 code -> 号码。填了的项按叫号时刻固定开始时间；
                        没填的项按"到达即排队"估算。
     """
-    scheduler, blocked = _prepare(
-        exam_codes,
-        now=now,
-        states=states,
-        completed=completed,
-        fasting=fasting,
-        drain_rate=drain_rate,
-        start_offset=start_offset,
-        tickets=tickets,
+    full, blockers = _prepare(
+        exam_codes, now=now, states=states, completed=completed, fasting=fasting,
+        drain_rate=drain_rate, start_offset=start_offset, tickets=tickets,
+        preparation=preparation, confirmed=confirmed,
     )
-    if blocked is not None:
-        return blocked
+    if not full.exams:
+        return Plan(status="EMPTY")
 
-    assert scheduler is not None
+    # 只有在本轮完整组合已经证实无解时才推迟一个有时间窗的项目，保留其余可做项目。
+    while True:
+        pending = _pending_in_dependency_order(full, blockers)
+        eligible = [exam for exam in full.exams if exam.code not in blockers]
+        if not eligible:
+            plan = Plan(status="EMPTY")
+            break
+        scheduler = full if not pending else _make_scheduler(
+            eligible, full.dependencies, full.windows, full.estimator, full.start_time,
+            full.completed, full.tickets,
+        )
+        plan = _solve_ready(scheduler, now, states, reference_order, time_limit)
+        if plan.feasible:
+            break
+        if plan.status == "INFEASIBLE":
+            windows = _projected_window_conflicts(scheduler, now, time_limit)
+            if windows:
+                # 一次只推迟一项，移除后重新核实其余项目是否仍然超窗。
+                code, reason = next(iter(windows.items()))
+                blockers[code] = [reason]
+                continue
+        # 没有已验证的时间安排，仍按医嘱先后规则给出所有项目的参考顺序。
+        for exam in eligible:
+            blockers[exam.code] = list(plan.conflicts)
+        pending = _pending_in_dependency_order(full, blockers)
+        break
 
+    if pending:
+        plan.subset_status = plan.status
+        window_messages = []
+        other_messages = []
+        for reasons in blockers.values():
+            for message in reasons:
+                (window_messages if "时间窗" in message else other_messages).append(message)
+        plan.conflicts = list(dict.fromkeys(window_messages + other_messages))
+        if window_messages:
+            plan.status = "INFEASIBLE"
+        elif plan.status in {"OPTIMAL", "FEASIBLE", "EMPTY"}:
+            plan.status = "PREPARATION_REQUIRED"
+        plan.feasible = False
+        plan.deferred = pending
+    return plan
+
+
+def _pending_in_dependency_order(scheduler, blockers):
+    """后置项目随受阻前置一起推迟，参考顺序保持原医嘱中的先后约束。"""
+    by_code = {exam.code: exam for exam in scheduler.exams}
+    ordered = rules_mod.blocked_in_dependency_order(by_code, scheduler.dependencies, blockers, by_code)
+    return [{"code": code, "name": by_code[code].name, "department": by_code[code].department,
+             "reasons": blockers[code]} for code in ordered]
+
+
+def _solve_ready(scheduler, now, states, reference_order, time_limit):
     # 块 = 挂号项 + 它们需要的、单子里还没做的前置；降级时以「挂号项」为单位重算块
-    dependencies = rules_mod.build_dependencies()
+    dependencies = scheduler.dependencies
 
     def closure(codes: Sequence[str]) -> List[str]:
         return split_ticket_block(
-            scheduler.exams, dependencies, {c: 1 for c in codes}, completed or {}
+            scheduler.exams, dependencies, {c: 1 for c in codes}, scheduler.completed
         )[0]
 
     plan, demoted_unfit, block_dropped = solve_with_best_block(
@@ -387,10 +433,17 @@ def recommend(
         ticket_codes=getattr(scheduler, "ticket_codes", None), closure=closure,
     )
 
+    if plan.status == "UNKNOWN":
+        verified = scheduler.verify_reference_route()
+        if verified is None and scheduler.ticket_block:
+            scheduler.set_ticket_block([])
+            verified = scheduler.verify_reference_route()
+            if verified is not None:
+                verified.notes.append("求解时限内已核实一条可执行路线，部分已取号项目安排在其他检查之后")
+        if verified is not None:
+            plan = verified
     if not plan.feasible:
-        detail = _format_ticket_conflicts(scheduler, now)
-        if detail:
-            plan.conflicts = detail      # 有具体冲突时，替掉"找不到可行顺序"这种笼统提示
+        plan.conflicts.extend(_format_ticket_conflicts(scheduler, now))
     else:
         # 路线前 N 步就是已挂号块，前端据此分段展示
         split = 0
@@ -408,12 +461,12 @@ def recommend(
             if block_dropped:
                 plan.notes.append(
                     "已挂号的项目按号都排不进最前（时段或前置条件不允许），"
-                    "方案退回全局最优；个别号可能作废，具体见下方提示"
+                    "已按全部可安排项目重新求解，个别号可能需要重取"
                 )
             elif split and split < total:
                 extra = f"（另带 {block_pre} 项前置）" if block_pre else ""
                 plan.notes.append(
-                    f"已挂号的 {block_tickets} 项{extra}排在最前（组内按最优顺序重新排列），"
+                    f"已挂号的 {block_tickets} 项{extra}排在最前（按当前叫号重新排列），"
                     f"其余 {total - split} 项在其后单独优化"
                 )
             elif split and split == total:
@@ -458,8 +511,14 @@ def recommend(
                         )
 
     plan.notes.extend(_build_notes(plan, scheduler.exams, scheduler.estimator, scheduler.windows))
+    step_by_code = {step.exam.code: step for step in plan.steps}
+    for dependency in dependencies:
+        before, after = step_by_code.get(dependency.before), step_by_code.get(dependency.after)
+        gap = dependency.recommended_gap_minutes
+        if before and after and gap and after.start_at - before.finish_at < gap:
+            plan.notes.append(f"{before.exam.name}结束到{after.exam.name}开始的建议间隔为 {gap} 分钟，请由开单医生核对")
 
-    plan.reminders = build_reminders(plan, states, tickets or {})
+    plan.reminders = build_reminders(plan, states, scheduler.tickets)
     if plan.reminders:
         plan.notes.append(
             "部分项目还没取号，方案在等待空档里给出了取号建议；"
@@ -471,6 +530,27 @@ def recommend(
 
 def _clock(now: datetime, offset: float) -> str:
     return (now + timedelta(minutes=float(offset))).strftime("%H:%M")
+
+
+def _projected_window_conflicts(
+    scheduler: CpSatExamScheduler, now: datetime, time_limit: float,
+) -> Dict[str, str]:
+    names = {exam.code: exam.name for exam in scheduler.exams}
+    windows = [window for window in scheduler.windows if window.exam in names]
+    if not windows:
+        return {}
+    # 完整组合同日无解时仅放宽关窗，找出试排时超窗的项目。
+    relaxed = scheduler.solve(time_limit=min(time_limit, 0.5), enforce_window_closing=False)
+    starts = {step.exam.code: step.start_at for step in relaxed.steps}
+    result = {}
+    for window in windows:
+        if starts and starts[window.exam] - window.close_minute <= 1e-9:
+            continue
+        span = f"{_clock(now, window.open_minute)}–{_clock(now, window.close_minute)}"
+        reason = ("按当前条件试排时，预计开始时间超过当天开放时间窗" if starts
+                  else "与本单其余项目无法同时满足当天时间窗")
+        result[window.exam] = f"「{names[window.exam]}」{reason}（{span}），请核对可预约时段。"
+    return result
 
 
 def _format_ticket_conflicts(scheduler: ExamScheduler, now: datetime) -> List[str]:
@@ -491,24 +571,23 @@ def compare_baselines(
     exam_codes: Sequence[str],
     *,
     medical_order: Optional[Sequence[str]] = None,
+    plan: Optional[Plan] = None,
     **kwargs,
 ) -> Dict[str, Optional[Plan]]:
     """与基线算法对比（方案 §6、§8.3：同一组任务、同一套约束、同一队列）。"""
-    scheduler, blocked = _prepare(exam_codes, **kwargs)
-    if blocked is not None:
-        return {"本方案": blocked}
-
-    assert scheduler is not None
-    result: Dict[str, Optional[Plan]] = {"本方案": scheduler.solve()}
+    scheduler, blockers = _prepare(exam_codes, **kwargs)
+    if blockers:
+        return {"本方案": plan if plan is not None else recommend(exam_codes, **kwargs)}
+    result: Dict[str, Optional[Plan]] = {"本方案": plan if plan is not None else scheduler.solve()}
     if medical_order:
-        result["按医嘱顺序"] = scheduler.medical_order(medical_order)
+        result["按医嘱顺序"] = scheduler.medical_order(_dedup(medical_order))
     result["最短等待优先"] = scheduler.greedy_shortest_wait()
     return result
 
 
 def explain_steps(plan: Plan, states: Dict[str, DepartmentState]) -> List[str]:
     """为方案中的每一步生成一句可解释的理由（方案 §5.5）。"""
-    if not plan.feasible or not plan.steps:
+    if not plan.steps:
         return []
 
     catalog = rules_mod.build_catalog()
@@ -529,7 +608,7 @@ def explain_steps(plan: Plan, states: Dict[str, DepartmentState]) -> List[str]:
         dependents = [d.after for d in deps if d.before == code and d.after in chosen]
         if dependents:
             names = "、".join(catalog[c].name for c in dependents)
-            parts.append(f"其下游的{names}需要先拿到本项结果，先做可减少后续空转")
+            parts.append(f"按先后规则，本项安排在{names}之前")
 
         initial = states[step.exam.department].wait_minutes
         if step.wait_minutes <= 0.5:
@@ -620,7 +699,7 @@ def recommend_from_defaults(
     start_offset: float = 0.0,
 ) -> Plan:
     """用内置数据跑一次推荐，供 main.py 与单元测试调用。"""
-    import data_source
+    from . import data_source
 
     request = data_source.get_patient_request()
     snapshot_time = data_source.SNAPSHOT_TIME if now is None else now

@@ -44,6 +44,10 @@ class QueueEstimator:
     def drain_rate(self) -> float:
         return self._drain
 
+    @property
+    def buffer(self) -> float:
+        return self._buffer
+
     def has(self, department: str) -> bool:
         return department in self._states
 

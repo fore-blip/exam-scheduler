@@ -89,12 +89,16 @@ def render(
             print(f"      依据：{d.reason}")
     print()
 
-    if not plan.feasible:
-        print("【!】无法给出推荐")
+    if plan.deferred:
+        print("【3】推荐取号顺序")
         print(_line())
-        for c in plan.conflicts:
-            print(f"  × {c}")
-        print()
+        for k, step in enumerate(plan.steps, 1):
+            print(f"  {k}. {step.exam.name}（预计 {_clock(now, step.start_at)} 开始）")
+        for k, item in enumerate(plan.deferred, len(plan.steps) + 1):
+            print(f"  {k}. {item['name']}（待处理）")
+            for reason in item["reasons"]:
+                print(f"     {reason}")
+        print(f"  当前可安排 {len(plan.steps)} 项，求解状态 {plan.route_status}")
         return
 
     # 【3】推荐方案
@@ -244,6 +248,7 @@ def main() -> None:
         comparison = service.compare_baselines(
             request["exam_codes"],
             medical_order=request["exam_codes"],
+            plan=plan,
             now=now,
             states=states,
             completed=request.get("completed") or {},

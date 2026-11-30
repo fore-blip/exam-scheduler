@@ -14,16 +14,30 @@
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from datetime import datetime
+from functools import wraps
+from threading import Lock
 from typing import Dict, List, Optional
 
 from . import data_source
 from . import rules
+from .estimator import QueueEstimator
 from .models import Patient, Prescription
 
 _PATIENTS: Dict[str, Patient] = {}
 _PRESCRIPTIONS: Dict[str, Prescription] = {}
 _SEQ: Dict[str, int] = {}          # 各科室就诊号流水
+_BOOKING_LOCK = Lock()
+
+
+def _booking_write(action):
+    """本地演示的开单、取号和重置串行，避免重复发号或按已替换的医嘱发号。"""
+    @wraps(action)
+    def run(*args, **kwargs):
+        with _BOOKING_LOCK:
+            return action(*args, **kwargs)
+    return run
 
 # 预置患者：每个科室一位，呼吸科留空（用来演示「本科室暂无患者」）
 _SEEDS = [
@@ -133,8 +147,9 @@ def waiting_count(dept_code: str) -> int:
                if p.dept_code == dept_code and p.status == "waiting")
 
 
+@_booking_write
 def issue(patient_id: str, items: List[str], doctor: str = "门诊医生",
-          dept_code: Optional[str] = None) -> Prescription:
+          dept_code: Optional[str] = None, *, states=None, confirmed=None) -> Prescription:
     """医生开单。
 
     dept_code 非空时做归属校验：只有患者所挂科室的医生才能开单。
@@ -147,9 +162,22 @@ def issue(patient_id: str, items: List[str], doctor: str = "门诊医生",
         raise PermissionError(
             f"该患者挂的是「{patient.department}」，不属于本科室，无法开单"
         )
-    cleaned = [str(i) for i in items if i]
+    cleaned = list(dict.fromkeys(str(i) for i in items if i))
     if not cleaned:
         raise ValueError("检查项目不能为空")
+    catalog = rules.build_catalog()
+    unknown = [code for code in cleaned if code not in catalog]
+    if unknown:
+        raise ValueError("未知检查项目：" + "、".join(unknown))
+    states, confirmed = rules.normalize_checks(states, confirmed)
+    selected = set(cleaned)
+    missing = [
+        f"「{catalog[dep.after].name}」缺少前置检查「{catalog[dep.before].name}」"
+        for dep in rules.dependencies_for(cleaned, confirmed=confirmed)
+        if dep.before not in selected
+    ]
+    if missing:
+        raise ValueError("；".join(dict.fromkeys(missing)) + "，请补齐后再开单")
 
     rx = Prescription(
         prescription_id="RX" + uuid.uuid4().hex[:8],
@@ -160,6 +188,8 @@ def issue(patient_id: str, items: List[str], doctor: str = "门诊医生",
         items=cleaned,
         status="issued",
         created_at=datetime.now(),
+        states=states,
+        confirmed_prerequisites=confirmed,
     )
     _PRESCRIPTIONS[rx.prescription_id] = rx
     patient.status = "issued"
@@ -185,7 +215,7 @@ def remaining_items(patient_id: str) -> List[str]:
 
 
 def missing_prerequisites(patient_id: str, items: List[str]) -> List[List[str]]:
-    """要取号的项目里，哪些还缺前置没挂号（前置也不在本次 items 里）。
+    """返回取号所需但缺失、尚未取号或在本次选择中顺序错误的前置检查。
 
     返回 [[缺前置的项目编码, 前置编码, ...], ...]，空列表表示合法。
     这是「强制先挂前置」的服务端闸门：即使前端被绕过，这里也会拦下来。
@@ -193,17 +223,58 @@ def missing_prerequisites(patient_id: str, items: List[str]) -> List[List[str]]:
     p = _PATIENTS.get(patient_id)
     if p is None:
         raise KeyError(f"未知患者：{patient_id}")
-    plan = set(items_of(patient_id))
-    chosen = {str(c) for c in items}
+    rx = get_by_patient(patient_id)
+    if rx is None:
+        return []
+    plan = set(rx.items)
+    chosen = {code: position for position, code in enumerate(dict.fromkeys(map(str, items)))}
     taken = set(p.tickets)
     missing: Dict[str, set] = {}
-    for dep in rules.build_dependencies():
-        if dep.after in chosen and dep.after in plan and dep.before in plan:
-            if dep.before not in taken and dep.before not in chosen:
-                missing.setdefault(dep.after, set()).add(dep.before)
+    for dep in rules.dependencies_for(rx.items, confirmed=rx.confirmed_prerequisites):
+        if dep.after not in chosen:
+            continue
+        before_taken = dep.before in taken
+        before_chosen = dep.before in chosen and chosen[dep.before] < chosen[dep.after]
+        if dep.before not in plan or (not before_taken and not before_chosen):
+            missing.setdefault(dep.after, set()).add(dep.before)
     return [[after, *sorted(pre)] for after, pre in missing.items()]
 
 
+def ticket_blockers(rx, catalog, queues, *, now, batch=None) -> Dict[str, List[str]]:
+    """列表按各项单独取号估算，提交时则计入同一批次的前序占号。"""
+    if rx is None:
+        return {}
+    estimator = QueueEstimator(queues.values())
+    offsets = {}
+    issued_per_department = Counter()
+    taken = _PATIENTS[rx.patient_id].tickets
+    for code in rx.items if batch is None else batch:
+        if code in taken:
+            continue
+        dept = catalog[code].department
+        queue = queues.get(dept)
+        if queue and queue.next_ticket is not None and queue.serving_no is not None:
+            number = queue.next_ticket + issued_per_department[dept]
+            offsets[code] = estimator.call_offset(dept, number)
+            if batch is not None:
+                issued_per_department[dept] += 1
+    blockers = rules.exam_blockers(rx.items, rx.states, rx.confirmed_prerequisites, catalog, now=now)
+    deps = rules.dependencies_for(rx.items, confirmed=rx.confirmed_prerequisites)
+    for dep in deps:
+        if dep.before not in rx.items:
+            reason = f"「{catalog[dep.after].name}」缺少前置检查「{catalog[dep.before].name}」，请联系医生补开医嘱"
+            if reason not in blockers.setdefault(dep.after, []):
+                blockers[dep.after].append(reason)
+    rules.blocked_in_dependency_order(rx.items, deps, blockers, catalog)
+
+    # 新号预计超窗只影响本次取号，不能据此推断其后置检查一定无法执行。
+    projected = rules.window_blockers(offsets, catalog, now=now, call_offsets=offsets)
+    for code, reasons in blockers.items():
+        projected[code] = list(dict.fromkeys([*projected.get(code, ()), *reasons]))
+    return projected
+
+
+@_booking_write
 def take_tickets(patient_id: str, items: List[str]) -> Dict[str, object]:
     """按给定顺序为若干检查项目取号——每个项目一个号。
 
@@ -214,28 +285,34 @@ def take_tickets(patient_id: str, items: List[str]) -> Dict[str, object]:
     if p is None:
         raise KeyError(f"未知患者：{patient_id}")
 
-    problems = missing_prerequisites(patient_id, items)
-    if problems:
-        catalog = rules.build_catalog()
-        detail = "；".join(
-            f"「{catalog[row[0]].name}」必须先挂 " +
-            "、".join(f"「{catalog[c].name}」" for c in row[1:])
-            for row in problems if row[0] in catalog
-        )
-        raise ValueError(f"{detail}，请先选择前置检查项目")
-
     catalog = rules.build_catalog()
     allowed = set(remaining_items(patient_id))
-    issued: List[dict] = []
+    pending = [code for code in dict.fromkeys(map(str, items)) if code in allowed]
+    if not pending:
+        return {"tickets": dict(p.tickets), "issued": []}
+    rx = get_by_patient(patient_id)
+    now = data_source.planning_now()
+    queues = data_source.get_snapshot(now)
+    blocked = ticket_blockers(rx, catalog, queues, now=now, batch=pending)
+    messages = [message for code, reasons in blocked.items() if code in pending for message in reasons]
+    problems = missing_prerequisites(patient_id, pending)
+    if problems:
+        plan = set(rx.items)
+        for code, *required in problems:
+            exam = catalog[code].name
+            absent = [f"「{catalog[c].name}」" for c in required if c not in plan]
+            waiting = [f"「{catalog[c].name}」" for c in required if c in plan]
+            if absent:
+                messages.append(f"「{exam}」缺少前置检查{'、'.join(absent)}，请联系医生补开医嘱")
+            if waiting:
+                messages.append(f"「{exam}」需先为前置检查{'、'.join(waiting)}取号")
+    if messages:
+        raise ValueError("；".join(dict.fromkeys(messages)))
 
-    for raw in items:
-        code = str(raw)
-        if code not in allowed:
-            continue                      # 已取过或不在医嘱里，跳过
-        exam = catalog.get(code)
-        if exam is None:
-            continue
-        res = data_source.take_ticket(exam.department)
+    issued: List[dict] = []
+    for code in pending:
+        exam = catalog[code]
+        res = data_source.take_ticket(exam.department, now=now)
         if not res.get("ok"):
             raise ValueError(res.get("error") or f"{exam.name} 取号失败")
         ticket = int(res["ticket"])
@@ -264,6 +341,7 @@ def get(prescription_id: str) -> Optional[Prescription]:
     return _PRESCRIPTIONS.get(prescription_id)
 
 
+@_booking_write
 def reset() -> None:
     """演示重置：清空挂号与医嘱，恢复预置患者。"""
     _seed()

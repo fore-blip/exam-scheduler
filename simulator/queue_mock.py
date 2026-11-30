@@ -248,7 +248,7 @@ DASHBOARD = """<!DOCTYPE html>
  .wrap{max-width:900px;margin:0 auto;padding:24px}
  h1{font-size:17px;margin:0 0 4px}
  .sub{font-size:12.5px;color:#6B7785;margin-bottom:18px}
- .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+ .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:12px}
  .card{background:#fff;border:1px solid #E5E9F0;border-radius:12px;padding:14px 16px}
  .row{display:flex;align-items:baseline;gap:8px}
  .name{font-size:13.5px;font-weight:500}
@@ -261,7 +261,7 @@ DASHBOARD = """<!DOCTYPE html>
  .acts{display:flex;gap:6px;margin-top:10px}
  .acts button{font:inherit;font-size:11.5px;padding:3px 9px;border-radius:6px;border:1px solid #E5E9F0;background:#FBFCFD;cursor:pointer;color:#5A6B7F}
  .acts button:hover{border-color:#C9D2DE;background:#F4F6F9}
- .foot{margin-top:18px;font-size:12px;color:#9AA5B1;display:flex;gap:14px;align-items:center}
+ .foot{margin-top:18px;font-size:12px;color:#9AA5B1;display:flex;flex-wrap:wrap;gap:14px;align-items:center}
  .foot button{font:inherit;font-size:11.5px;padding:3px 9px;border-radius:6px;border:1px solid #E5E9F0;background:#FBFCFD;cursor:pointer;color:#5A6B7F}
  .foot button:hover{border-color:#C9D2DE;background:#F4F6F9}
  .dot{width:7px;height:7px;border-radius:50%;background:#16A34A;display:inline-block;margin-right:5px}
@@ -269,23 +269,28 @@ DASHBOARD = """<!DOCTYPE html>
  .dot{animation:p 1.8s infinite}
 </style></head><body><div class="wrap">
 <h1>医院叫号系统 · 模拟数据源</h1>
-<div class="sub">这是"医院那一侧"的模拟服务，每 2 秒更新一次。左侧调度系统从这里取数。</div>
+<div class="sub">患者取号和路线推荐共用此模拟队列，每 2 秒更新一次。</div>
 <div class="grid" id="grid"></div>
 <div class="foot"><span><i class="dot"></i><span id="status">连接中</span></span><span id="call"></span><span id="tick"></span><button id="reset">重置叫号</button></div>
 </div>
 <script>
 const COLORS=["#2563EB","#7C3AED","#0D9488","#D97706","#DB2777"];
-let alive=true;
+let pollTimer;
+const statusLabel=document.getElementById("status");
 async function pull(){
+  clearTimeout(pollTimer);
   try{
     const r=await fetch("/queue/snapshot",{cache:"no-store"});
+    if(!r.ok) throw new Error("队列服务暂不可用");
     const d=await r.json();
     render(d);
-    document.getElementById("status").textContent="实时更新中";
+    statusLabel.textContent="实时更新中";
   }catch(e){
-    document.getElementById("status").textContent="连接中断";
+    statusLabel.textContent="连接中断";
+  }finally{
+    clearTimeout(pollTimer);
+    pollTimer=setTimeout(pull,2000);
   }
-  if(alive) setTimeout(pull,2000);
 }
 function render(d){
   document.getElementById("tick").textContent="第 "+d.tick+" 次刷新";
@@ -295,36 +300,46 @@ function render(d){
       + Math.ceil(d.next_call_in_seconds) + " 秒后";
   }
   const grid=document.getElementById("grid");
-  if(grid.children.length!==d.departments.length){
-    grid.innerHTML=d.departments.map((x,i)=>`<div class="card" data-n="${x.department}">
-      <div class="row"><span class="name"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${COLORS[i%5]};margin-right:6px"></i>${x.department}</span>
-      <span class="q" data-q>0<small>人</small></span></div>
+  if(grid.children.length!==d.departments.length || [...grid.children].some((card,i)=>card.dataset.n!==d.departments[i].department)){
+    grid.innerHTML=d.departments.map((_,i)=>`<div class="card">
+      <div class="row"><span class="name"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${COLORS[i%5]};margin-right:6px"></i><span data-name></span></span>
+      <span class="q"><span data-q>0</span><small>人</small></span></div>
       <div class="w">当前叫到 <b data-s-no>0</b> 号 · 预计等待 <b data-w>0</b> 分钟</div>
       <div class="spark" data-s></div>
       <div class="acts"><button data-a="5">＋5 人</button><button data-a="-5">−5 人</button><button data-e="6">设备暂停</button></div>
     </div>`).join("");
   }
-  d.departments.forEach(x=>{
-    const card=grid.querySelector(`[data-n="${x.department}"]`);
-    card.querySelector("[data-q]").innerHTML=x.queue_length+"<small>人</small>";
+  d.departments.forEach((x,i)=>{
+    const card=grid.children[i];
+    card.dataset.n=x.department;
+    card.querySelector("[data-name]").textContent=x.department;
+    card.querySelector("[data-q]").textContent=x.queue_length;
     card.querySelector("[data-w]").textContent=x.wait_minutes;
     card.querySelector("[data-s-no]").textContent=x.serving_no;
-    const max=Math.max(1,...x.history);
-    card.querySelector("[data-s]").innerHTML=x.history.map(v=>`<i style="height:${Math.round(v/max*24)}px"></i>`).join("");
+    const history=(Array.isArray(x.history)?x.history:[]).map(Number).filter(Number.isFinite);
+    const max=Math.max(1,...history);
+    card.querySelector("[data-s]").innerHTML=history.map(v=>`<i style="height:${Math.round(v/max*24)}px"></i>`).join("");
   });
 }
 document.addEventListener("click",async e=>{
   const b=e.target.closest("button"); if(!b) return;
-  if(b.id==="reset"){
-    await fetch("/queue/reset",{method:"POST"});
-    pull();
-    return;
+  const reset=b.id==="reset";
+  const card=b.closest(".card");
+  if(!reset && !card) return;
+  const body=reset?{}:b.dataset.a?{department:card.dataset.n,delta_queue:+b.dataset.a}
+                                   :{department:card.dataset.n,extra_wait:+b.dataset.e};
+  b.disabled=true;
+  try{
+    const r=await fetch(reset?"/queue/reset":"/queue/event",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
+    });
+    if(!r.ok) throw new Error((await r.json()).error || "操作失败");
+    await pull();
+  }catch(e){
+    statusLabel.textContent=e.message;
+  }finally{
+    b.disabled=false;
   }
-  const card=b.closest(".card"); if(!card) return; const name=card.dataset.n;
-  const body=b.dataset.a?{department:name,delta_queue:+b.dataset.a}
-                       :{department:name,extra_wait:+b.dataset.e};
-  await fetch("/queue/event",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-  pull();
 });
 pull();
 </script></body></html>"""

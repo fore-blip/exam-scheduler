@@ -11,6 +11,7 @@ from __future__ import annotations
 import itertools
 import unicodedata
 from datetime import datetime, timedelta
+from math import ceil
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import os
@@ -24,7 +25,7 @@ from backend.app import rules as rules_mod
 from backend.app import service
 from backend.app.estimator import QueueEstimator
 from backend.app.models import DepartmentState, Dependency, Exam, TimeWindow
-from backend.app.solver import ExamScheduler
+from backend.app.cp_sat import CpSatExamScheduler
 
 
 # ----------------------------------------------------------------------
@@ -68,8 +69,9 @@ def simulate(order, depts, svc, waits, deps, windows, drain=1.0, start=0.0,
         if code in windows and arrive < windows[code][0]:
             arrive = windows[code][0]
 
-        # 未取号：先按队列消退算剩余等待，再整体上浮安全系数
-        wait = max(0.0, waits[dept] - drain * arrive) * buffer
+        # 同科室连续检查共用排队。其他检查按秒估算并将等待向上取整。
+        remaining = max(0.0, ceil(waits[dept] * 60 - 1e-9) - drain * round(arrive * 60))
+        wait = 0.0 if dept == prev_dept else ceil(remaining * buffer - 1e-9) / 60
         begin = arrive + wait
 
         if code in windows and begin > windows[code][1] + 1e-9:
@@ -279,7 +281,7 @@ def scenario_two() -> bool:
 
     states = [DepartmentState(d, 10, w) for d, w in waits.items()]
     est = QueueEstimator(states, buffer=rules_mod.ESTIMATE_BUFFER)
-    sched = ExamScheduler(
+    sched = CpSatExamScheduler(
         [Exam(c, names[c], depts[c], svc[c]) for c in codes],
         [Dependency("R1", "ECG", "ECHO", 15.0)],
         [TimeWindow("W1", "US_ABD", -60, 60)],
@@ -299,7 +301,7 @@ def main() -> None:
         states=states,
         fasting=bool(data_source.get_patient_request().get("is_fasting", True)),
     )
-    ok1 = verify("场景一：默认算例（6 项检查，720 种排列）",
+    ok1 = verify("场景一：默认医嘱",
                  now, codes, depts, svc, names, waits, deps, windows, plan)
     print()
     ok2 = scenario_two()

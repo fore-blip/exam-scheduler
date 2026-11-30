@@ -10,9 +10,8 @@
 
 规划基准时刻
 ------------
-SNAPSHOT_TIME 是**演示场景的基准时刻**（09:05），不是真实系统时间。
-队列数据实时变化，但"从几点开始算"固定在这一刻，方便反复演示同一场景。
-真实部署时应换成 datetime.now()。
+Web 推荐和取号在每次请求按本机当前时间规划。启动时可指定 --demo-time HH:MM 固定演示时分。
+SNAPSHOT_TIME 保留给命令行内置算例和可复现的验证。
 
 接口约定
 --------
@@ -32,8 +31,9 @@ from __future__ import annotations
 import json
 import time
 import urllib.request
-from datetime import datetime
+from datetime import datetime, time as clock_time
 from typing import Any, Dict, List, Optional
+from urllib.error import HTTPError
 
 from .models import DepartmentState
 
@@ -45,8 +45,14 @@ API_BASE_URL = "http://127.0.0.1:9000"    # 模拟叫号系统地址
 API_TIMEOUT = 2.0                         # 秒
 CACHE_TTL = 2.0                           # 秒。避免每个请求都打一次医院接口
 
-# 演示场景的基准时刻
+# 固定算例独立于 Web 服务时钟。
 SNAPSHOT_TIME = datetime(2026, 10, 31, 9, 5)
+DEMO_TIME: Optional[clock_time] = None
+
+
+def planning_now() -> datetime:
+    current = datetime.now()
+    return current if DEMO_TIME is None else datetime.combine(current.date(), DEMO_TIME)
 
 # 本地兜底数据（远程可用时不会用到）
 DEPARTMENT_SNAPSHOT: Dict[str, dict] = {
@@ -60,7 +66,7 @@ DEPARTMENT_SNAPSHOT: Dict[str, dict] = {
 # 患者申请：一次问诊后同时开立的多项检查
 PATIENT_REQUEST: dict = {
     "patient_id": "P20261031001",
-    "exam_codes": ["CBC", "BIO", "ECG", "ECHO", "US_ABD", "CXR"],
+    "exam_codes": ["EX01", "EX30", "EX20", "EX16", "EX24"],
     "is_fasting": True,
     "completed": {},
 }
@@ -108,7 +114,42 @@ def fetch_snapshot_from_api(
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _to_states(raw: Dict[str, Any], now: Optional[datetime]) -> Dict[str, DepartmentState]:
+def queue_dashboard_request(action: str, body: Optional[Dict[str, Any]] = None) -> tuple[int, Dict[str, Any]]:
+    """通过当前数据源读取看板，或转发模拟器的固定操作。"""
+    if not USE_REMOTE_API:
+        return 503, {"error": "本地静态队列模式下未连接模拟叫号服务"}
+    try:
+        if action == "snapshot":
+            data = fetch_snapshot_from_api()
+            if isinstance(data, dict) and isinstance(data.get("departments"), list):
+                return 200, data
+            raise ValueError("队列快照格式无效")
+        if action not in ("event", "reset"):
+            raise ValueError(f"未知模拟队列操作：{action}")
+        request = urllib.request.Request(
+            f"{API_BASE_URL}/queue/{action}", method="POST",
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+            data=json.dumps(body or {}).encode("utf-8"),
+        )
+        with urllib.request.urlopen(request, timeout=API_TIMEOUT) as response:
+            data = json.load(response)
+            if not isinstance(data, dict):
+                raise ValueError("模拟叫号响应格式无效")
+            if data.get("ok"):
+                _cache["at"] = 0.0
+            return response.status, data
+    except HTTPError as exc:
+        with exc:
+            try:
+                data = json.load(exc)
+            except (ValueError, OSError):
+                data = {"error": "模拟叫号服务暂不可用"}
+        return exc.code, data
+    except (OSError, ValueError):
+        return 502, {"error": "无法连接模拟叫号服务"}
+
+
+def _to_states(raw: Dict[str, Any], now: datetime) -> Dict[str, DepartmentState]:
     states: Dict[str, DepartmentState] = {}
     for item in raw.get("departments", []):
         name = item.get("department")
@@ -120,7 +161,7 @@ def _to_states(raw: Dict[str, Any], now: Optional[datetime]) -> Dict[str, Depart
             department=name,
             queue_length=int(item.get("queue_length", 0)),
             wait_minutes=float(item.get("wait_minutes", 0.0)),
-            updated_at=now or SNAPSHOT_TIME,
+            updated_at=now,
             serving_no=None if serving is None else int(serving),
             service_minutes=None if service is None else float(service),
             next_ticket=None if item.get("next_ticket") is None else int(item["next_ticket"]),
@@ -128,13 +169,13 @@ def _to_states(raw: Dict[str, Any], now: Optional[datetime]) -> Dict[str, Depart
     return states
 
 
-def _local_states(now: Optional[datetime]) -> Dict[str, DepartmentState]:
+def _local_states(now: datetime) -> Dict[str, DepartmentState]:
     return {
         dept: DepartmentState(
             department=dept,
             queue_length=int(item.get("queue_length", 0)),
             wait_minutes=float(item.get("wait_minutes", 0.0)),
-            updated_at=now or SNAPSHOT_TIME,
+            updated_at=now,
             serving_no=item.get("serving_no"),
             service_minutes=item.get("service_minutes"),
         )
@@ -151,6 +192,8 @@ def get_snapshot(now: Optional[datetime] = None) -> Dict[str, DepartmentState]:
     远程模式下带 2 秒缓存；拉取失败时退回到上一次成功的结果并标记 stale，
     只有在从未成功过的情况下才使用本地写死数据。
     """
+    if now is None:
+        now = planning_now()
     if not USE_REMOTE_API:
         _status.update(ok=True, source="local", error="", age_seconds=0.0)
         return _local_states(now)
@@ -197,7 +240,7 @@ def probe(base_url: Optional[str] = None, timeout: float = 1.5) -> bool:
         return False
 
 
-def take_ticket(department: str) -> Dict[str, Any]:
+def take_ticket(department: str, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     """向叫号系统取一个新号（相当于在取号机上点一下）。
 
     远程模式调 POST {API_BASE_URL}/queue/take；失败或本地模式时，
@@ -214,6 +257,8 @@ def take_ticket(department: str) -> Dict[str, Any]:
         try:
             with urllib.request.urlopen(request, timeout=API_TIMEOUT) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+            if data.get("ok"):
+                _cache["at"] = 0.0
             data.setdefault("source", "remote")
             return data
         except Exception as exc:
@@ -221,7 +266,7 @@ def take_ticket(department: str) -> Dict[str, Any]:
     else:
         fallback_error = "本地模式"
 
-    st = get_snapshot(None).get(department)
+    st = get_snapshot(now).get(department)
     if st is None:
         return {"ok": False, "error": f"取号失败：{fallback_error}"}
     return {

@@ -56,7 +56,7 @@ def catalog_payload() -> dict:
             "prerequisites": [dict(row) for row in db.execute(PREREQUISITES_SQL)],
             "exam_precedence": [dict(row) for row in db.execute(
                 """
-                SELECT rule_id, before_exam_id, after_exam_id, recommended_gap_minutes
+                SELECT rule_id, before_exam_id, after_exam_id, recommended_gap_minutes, requires_prior_result
                 FROM exam_precedence_rules
                 ORDER BY rule_id
                 """

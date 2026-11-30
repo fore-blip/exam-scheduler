@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_CEILING
+from fractions import Fraction
 
 from .candidates import catalog_payload
 
@@ -14,6 +15,30 @@ BUFFER_DENOMINATOR = 20
 
 def buffered_wait(seconds):
     return (BUFFER_NUMERATOR * seconds + BUFFER_DENOMINATOR - 1) // BUFFER_DENOMINATOR
+
+
+def add_queue_wait(model, arrival, initial, horizon, name, *, drain=Fraction(1),
+                   buffer=Fraction(BUFFER_NUMERATOR, BUFFER_DENOMINATOR)):
+    """排队随到达时刻线性消退，对剩余等待乘安全系数并向上取整。"""
+    remaining = model.new_int_var(0, initial * drain.denominator, f"remaining_{name}")
+    model.add_max_equality(remaining, [0, initial * drain.denominator - arrival * drain.numerator])
+    wait = model.new_int_var(0, horizon, f"wait_{name}")
+    denominator = drain.denominator * buffer.denominator
+    model.add(denominator * wait >= buffer.numerator * remaining)
+    model.add(denominator * wait <= buffer.numerator * remaining + denominator - 1)
+    return wait
+
+
+def add_route_circuit(model, size, prefix=()):
+    """节点 0 表示出发/结束。已取号前缀中的项目必须先于其余项目。"""
+    arcs = {}
+    for first in range(size + 1):
+        for second in range(size + 1):
+            if first == second or (first and first not in prefix and second in prefix):
+                continue
+            arcs[first, second] = model.new_bool_var(f"arc_{first}_{second}")
+    model.add_circuit([(first, second, selected) for (first, second), selected in arcs.items()])
+    return arcs
 
 
 def travel_seconds(previous, current):
@@ -53,28 +78,20 @@ def solve_order(exams, waits, edges):
         arrival[code] = model.new_int_var(0, horizon, f"arrival_{code}")
         start[code] = model.new_int_var(0, horizon, f"start_{code}")
         finish[code] = model.new_int_var(0, horizon, f"finish_{code}")
-        remaining = model.new_int_var(0, initial, f"remaining_{code}")
-        wait = model.new_int_var(0, horizon, f"wait_{code}")
-        model.add_max_equality(remaining, [0, initial - arrival[code]])
-        # Encode ceiling division with two linear inequalities.
-        model.add(BUFFER_DENOMINATOR * wait >= BUFFER_NUMERATOR * remaining)
-        model.add(BUFFER_DENOMINATOR * wait <= BUFFER_NUMERATOR * remaining + BUFFER_DENOMINATOR - 1)
+        wait = add_queue_wait(model, arrival[code], initial, horizon, code)
         model.add(start[code] == arrival[code] + wait)
         model.add(finish[code] == start[code] + exam["service_minutes"] * 60)
 
-    arcs = []
-    for i, first in enumerate([None, *codes]):
-        for j, second in enumerate([None, *codes]):
-            if i == j:
-                continue
-            follows = model.new_bool_var(f"arc_{i}_{j}")
-            arcs.append((i, j, follows))
-            if first is None:
-                model.add(arrival[second] == 0).only_enforce_if(follows)
-            elif second is not None:
-                travel = travel_seconds(exams[first], exams[second])
-                model.add(arrival[second] == finish[first] + travel).only_enforce_if(follows)
-    model.add_circuit(arcs)
+    for (first, second), follows in add_route_circuit(model, len(codes)).items():
+        if not second:
+            continue
+        current = codes[second - 1]
+        if first:
+            previous = codes[first - 1]
+            travel = travel_seconds(exams[previous], exams[current])
+            model.add(arrival[current] == finish[previous] + travel).only_enforce_if(follows)
+        else:
+            model.add(arrival[current] == 0).only_enforce_if(follows)
     for before, after in edges:
         model.add(start[after] >= finish[before])
 
