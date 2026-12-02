@@ -292,7 +292,8 @@ class TestTicketPrereqGate(unittest.TestCase):
         from backend.app import prescriptions
         prescriptions.reset()
         self.rx = prescriptions
-        prescriptions.issue("P001", ["CBC", "BIO", "URINE"], "测试医生", dept_code="lab")
+        rx = prescriptions.issue("P001", ["CBC", "BIO", "URINE"], "测试医生", dept_code="lab")
+        prescriptions.set_patient_fasting("P001", rx.prescription_id, True)
 
     def tearDown(self):
         self.rx.reset()

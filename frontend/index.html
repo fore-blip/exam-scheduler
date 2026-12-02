@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>门诊检查路线规划</title>
-<link rel="stylesheet" href="/style.css?v=20261130-routes">
+<link rel="stylesheet" href="/style.css?v=20261202-workflow">
 </head>
 <body>
 
@@ -32,7 +32,7 @@
     <!-- 第一步：挂号选科室 -->
     <section class="panel" id="regPanel" hidden>
       <div class="panel-head">
-        <h2>选择就诊科室</h2>
+        <h2>选择挂号科室</h2>
         <span class="hint">挂号后，只有该科室的医生能看到你的信息并开具检查</span>
       </div>
 
@@ -79,9 +79,10 @@
         <h2>医生开具的检查</h2>
         <span class="hint" id="rxMeta"></span>
         <span class="spacer"></span>
-        <button class="btn primary" id="goTickets">去挂号</button>
+        <button class="btn primary" id="goTickets">去取号</button>
       </div>
       <div class="rx-items" id="rxItems"></div>
+      <section id="rxFasting" class="fasting-panel" aria-label="空腹确认" hidden></section>
     </section>
 
     <section class="panel result" id="result"></section>
@@ -98,29 +99,31 @@
     </section>
   </section>
 
-  <!-- ==================== 挂号页 ==================== -->
+  <!-- ==================== 检查取号页 ==================== -->
   <section id="viewTickets" hidden>
     <nav class="crumb">
       <a href="/">← 返回我的就诊</a>
-      <span>挂号</span>
+      <span>检查取号</span>
       <span class="spacer"></span>
       <span class="hint" id="ticketCrumbHint"></span>
     </nav>
 
     <section class="panel">
       <div class="panel-head">
-        <h2>需要挂号的检查</h2>
+        <h2>检查取号</h2>
         <span class="spacer"></span>
         <span class="hint" id="ticketCount">已选 0 项</span>
       </div>
 
-      <p class="tk-guide">左侧编号是推荐顺序。可按自己的顺序点选，受限项目会显示原因。</p>
+      <section id="tkFasting" class="fasting-panel" aria-label="空腹确认" hidden></section>
+      <p class="tk-guide">左侧编号是推荐顺序。也可自行点选，确认按所选顺序取号后，这些项目将依次排在路线前面，剩余项目由 CP-SAT 重排。</p>
       <div class="tk-list" id="tkList"></div>
       <p class="tk-guide" id="tkSelectedOrder" aria-live="polite" hidden></p>
       <div class="tk-hint" id="tkHint" role="status" hidden></div>
 
       <div class="actions">
-        <button class="btn primary" id="tkSubmit" disabled>确认挂号</button>
+        <button class="btn primary" id="tkSubmit" disabled>确认取号</button>
+        <button class="btn ghost" id="tkPin" hidden>固定所选顺序…</button>
       </div>
     </section>
   </section>
@@ -183,22 +186,35 @@
   </section>
 </main>
 
-<div class="build" id="buildTag">build 20261130-cpsat</div>
+<div class="build" id="buildTag">build 20261202-cpsat</div>
 
 <div class="toast" id="toast"></div>
 
-<!-- 挂号顺序确认弹窗 -->
-<div class="modal" id="orderModal" role="dialog" aria-modal="true" aria-labelledby="orderModalTitle" hidden>
-  <div class="modal-card">
-    <h3 id="orderModalTitle">按您选择的顺序挂号？</h3>
+<!-- 取号顺序确认弹窗 -->
+<dialog class="modal-card" id="orderModal" aria-labelledby="orderModalTitle">
+    <h3 id="orderModalTitle">按您选择的顺序取号？</h3>
     <p id="orderModalText"></p>
     <div class="modal-actions">
-      <button class="btn" id="orderCancel">重新选择</button>
-      <button class="btn primary" id="orderConfirm">按所选顺序挂号</button>
+      <button class="btn" id="orderCancel" autofocus>重新选择</button>
+      <button class="btn primary" id="orderConfirm">按所选顺序取号</button>
     </div>
-  </div>
-</div>
+</dialog>
 
-<script src="/app.js?v=20261130-routes"></script>
+<dialog class="rx-review" id="rxReview" aria-labelledby="rxReviewTitle">
+  <h3 id="rxReviewTitle">核对检查单</h3>
+  <p id="rxReviewPatient"></p>
+  <h4 id="rxReviewCount"></h4>
+  <ul class="review-items" id="rxReviewItems"></ul>
+  <section id="rxReviewPrep" hidden>
+    <h4>检查准备与前置确认</h4>
+    <ul id="rxReviewChecks"></ul>
+  </section>
+  <p id="rxReviewError" role="alert" hidden></p>
+  <div class="modal-actions">
+    <button class="btn" id="rxReviewCancel" autofocus>返回修改</button>
+    <button class="btn primary" id="rxReviewConfirm">确认开单</button>
+  </div>
+</dialog>
+<script src="/app.js?v=20261202-workflow"></script>
 </body>
 </html>

@@ -89,7 +89,7 @@ def build_catalog_payload() -> Dict[str, Any]:
     now = data_source.planning_now()
     states = data_source.get_snapshot(now)
     deps = rules_mod.build_dependencies()
-    windows = rules_mod.build_windows()
+    windows = rules_mod.active_windows()
     request = data_source.get_patient_request()
     checks = rules_mod.exam_checks()
 
@@ -148,15 +148,18 @@ def build_catalog_payload() -> Dict[str, Any]:
 
 
 def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None,
-                            states: Dict[str, DepartmentState] | None = None) -> Dict[str, Any]:
+                            states: Dict[str, DepartmentState] | None = None,
+                            visit_snapshot=None) -> Dict[str, Any]:
     if now is None:
         now = data_source.planning_now()
     patient_id = str(body.get("patient_id") or "").strip()
     codes = [str(c) for c in (body.get("codes") or [])]
+    fixed_prefix = []
+    patient_fasting_status = None
+    prescription_note = ""
     # 已挂号就诊以医生确认的条件和实际发放的号码为准。
     if patient_id:
-        patient = prescriptions.get_patient(patient_id)
-        rx = prescriptions.get_by_patient(patient_id)
+        patient, rx = visit_snapshot if visit_snapshot is not None else prescriptions.planning_snapshot(patient_id)
         if rx is None:
             return {
                 "feasible": False,
@@ -164,7 +167,7 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
                 "algorithm": "CP-SAT",
                 "snapshot_time": _iso(now),
                 "total_minutes": 0.0, "total_wait": 0.0, "total_idle": 0.0,
-                "order": [], "steps": [], "deferred": [], "route_status": "EMPTY",
+                "order": [], "steps": [], "deferred": [], "fixed_prefix": [], "route_status": "EMPTY",
                 "reminders": [], "comparison": {},
                 "conflicts": [f"患者「{patient_id}」还没有医嘱，请先在医生端完成开单"],
                 "notes": [],
@@ -174,6 +177,9 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
         confirmed = rx.confirmed_prerequisites
         fasting = preparation.get("S01", True)
         tickets = patient["tickets"]
+        patient_fasting_status = rx.fasting_status
+        prescription_note = rx.note
+        fixed_prefix = [code for code in patient["fixed_prefix"] if code in codes]
     else:
         fasting = bool(body.get("fasting", True))
         try:
@@ -187,13 +193,15 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
         states = data_source.get_snapshot(now)
 
     plan = service.recommend(codes, now=now, states=states, fasting=fasting, tickets=tickets,
-                             preparation=preparation, confirmed=confirmed)
+                             preparation=preparation, confirmed=confirmed, fixed_prefix=fixed_prefix,
+                             patient_fasting_status=patient_fasting_status)
 
     comparison: Dict[str, Any] = {}
     if plan.feasible:
         raw = service.compare_baselines(
             codes, medical_order=codes, now=now, states=states, fasting=fasting,
             tickets=tickets, preparation=preparation, confirmed=confirmed, plan=plan,
+            fixed_prefix=fixed_prefix, patient_fasting_status=patient_fasting_status,
         )
         for name, other in raw.items():
             comparison[name] = (
@@ -212,8 +220,9 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
         "total_wait": round(plan.total_wait, 1),
         "total_idle": round(plan.total_idle, 1),
         "order": plan.recommended_order(),
+        "fixed_prefix": fixed_prefix,
         "deferred": [{**item, "ticket": tickets.get(item["code"])} for item in plan.deferred],
-        # 前 N 步属于「已挂号块」。0 表示没有已挂号项，整条路线是单一最优序列。
+        # 前 N 步是优先安排的已取号项目及其前置检查。
         "ticket_block_size": plan.block_split,
         "steps": [
             {
@@ -238,7 +247,7 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
         ],
         "reminders": [r.to_dict() for r in plan.reminders],
         "conflicts": plan.conflicts,
-        "notes": plan.notes,
+        "notes": ([prescription_note] if prescription_note else []) + plan.notes,
         "comparison": comparison,
         "queue_status": data_source.last_status(),
         "nodes": plan.nodes,
@@ -247,23 +256,23 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
 
 
 def build_tickets_payload(patient_id: str) -> Dict[str, Any]:
-    """挂号页数据：每个项目的队列现状、叫号、推荐次序、是否已取号。"""
-    patient = prescriptions.get_patient(patient_id)
+    """检查取号页数据：每个项目的队列现状、叫号、推荐次序、是否已取号。"""
+    patient, prescription = prescriptions.planning_snapshot(patient_id)
     if patient is None:
         raise KeyError(patient_id)
 
     now = data_source.planning_now()
     states = data_source.get_snapshot(now)
-    plan = build_recommend_payload({"patient_id": patient_id}, now=now, states=states)
+    plan = build_recommend_payload({"patient_id": patient_id}, now=now, states=states,
+                                  visit_snapshot=(patient, prescription))
     order = [str(c) for c in (plan.get("order") or [])]
     catalog = rules_mod.build_catalog()
     taken_map = patient.get("tickets") or {}
-    prescription = prescriptions.get_by_patient(patient_id)
     codes = prescription.items if prescription else []
     plan_items = set(codes)
     confirmed = prescription.confirmed_prerequisites if prescription else ()
     deps = rules_mod.dependencies_for(codes, confirmed=confirmed)
-    blocked = prescriptions.ticket_blockers(prescription, catalog, states, now=now)
+    blocked = prescriptions.ticket_blockers(prescription, catalog, states, now=now, taken=taken_map)
     route_notes = {entry["code"]: entry["reasons"] for entry in plan.get("deferred", [])}
 
     exams: List[Dict[str, Any]] = []
@@ -279,7 +288,7 @@ def build_tickets_payload(patient_id: str) -> Dict[str, Any]:
         if (st and next_ticket is not None and st.serving_no is not None
                 and st.service_minutes):
             call_eta = round((next_ticket - st.serving_no) * st.service_minutes, 1)
-        # 还没挂号的前置：必须先挂它们才能挂这一项（挂号页据此锁定选择）
+        # 取号页据此要求先为前置检查取号。
         prerequisites = list(dict.fromkeys(d.before for d in deps if d.after == code and d.before != code))
         requires = [before for before in prerequisites if before in plan_items]
         exams.append({
@@ -303,10 +312,12 @@ def build_tickets_payload(patient_id: str) -> Dict[str, Any]:
             "order": (order.index(code) + 1) if code in order else None,
         })
 
-    # 未挂号的按推荐次序在前，已挂号的沉底
+    # 待取号项目按推荐次序在前，已取号项目在后。
     exams.sort(key=lambda x: (x["taken"], x["order"] or 999))
     return {
         "patient": patient,
+        "prescription": prescription.to_dict() if prescription else None,
+        "fixed_prefix": plan["fixed_prefix"],
         "snapshot_time": _iso(now),
         "recommended_order": order,
         "remaining": len([e for e in exams if not e["taken"]]),
@@ -393,7 +404,7 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
-        # 挂号页：剩余项目 + 各科室叫号情况（注意要排在 /api/patient/<pid> 之前）
+        # 取号页：剩余项目 + 各科室叫号情况（注意要排在 /api/patient/<pid> 之前）
         if route.startswith("/api/patient/") and route.endswith("/tickets"):
             pid = route[len("/api/patient/"):-len("/tickets")].strip("/")
             try:
@@ -401,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
             except KeyError:
                 self._send_json(404, {"error": f"未找到患者：{pid}"})
             except Exception as exc:
-                self._send_json(500, {"error": f"读取挂号信息失败：{exc}"})
+                self._send_json(500, {"error": f"读取检查取号信息失败：{exc}"})
             return
 
         # 患者端：自己的就诊记录 + 医嘱
@@ -451,7 +462,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         route = urlparse(self.path).path
         is_ticket_route = route.startswith("/api/patient/") and route.endswith("/tickets")
-        if not is_ticket_route and route not in (
+        is_fasting_route = route.startswith("/api/patient/") and route.endswith("/fasting")
+        if not (is_ticket_route or is_fasting_route) and route not in (
                 "/api/recommend", "/api/take", "/api/register",
                 "/api/prescription", "/api/prescription/reset", "/queue/event", "/queue/reset"):
             self._send_json(404, {"error": "未找到该路径"})
@@ -465,14 +477,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "请求体不是合法 JSON"})
             return
 
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "请求体应为对象"})
+            return
+
         if route in ("/queue/event", "/queue/reset"):
-            if not isinstance(body, dict):
-                self._send_json(400, {"error": "请求体应为对象"})
-                return
             self._send_json(*data_source.queue_dashboard_request(route.rsplit("/", 1)[1], body))
             return
 
-        # 挂号：按 items 的先后顺序逐个取号，这个顺序就是「挂号顺序」
+        if is_fasting_route:
+            pid = route[len("/api/patient/"):-len("/fasting")].strip("/")
+            if not body.get("prescription_id") or "confirmed" not in body:
+                self._send_json(400, {"error": "请选择当前医嘱并提交空腹确认结果"})
+                return
+            try:
+                rx = prescriptions.set_patient_fasting(pid, body["prescription_id"], body["confirmed"])
+                self._send_json(200, {"prescription": rx.to_dict()})
+            except KeyError:
+                self._send_json(404, {"error": f"未找到患者：{pid}"})
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        # 按患者点选 items 的先后顺序取号。
         if is_ticket_route:
             pid = route[len("/api/patient/"):-len("/tickets")].strip("/")
             items = [str(i) for i in (body.get("items") or []) if i]
@@ -480,7 +507,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "请至少选择一个检查项目"})
                 return
             try:
-                self._send_json(200, prescriptions.take_tickets(pid, items))
+                self._send_json(200, prescriptions.take_tickets(
+                    pid, items, mode=body.get("mode", "recommended"),
+                    prescription_id=body.get("prescription_id")))
             except KeyError:
                 self._send_json(404, {"error": f"未找到患者：{pid}"})
             except ValueError as exc:
@@ -557,13 +586,8 @@ def main() -> None:
                         help="不连数据源，改用本地写死的队列数据")
     parser.add_argument("--cache-ttl", type=float, default=None,
                         help="队列快照在服务端缓存多少秒，默认 2.0；设 0 可每次实时拉取")
-    parser.add_argument("--demo-time", metavar="HH:MM", help="将规划时刻固定在当天指定时分，默认使用本机当前时间")
     parser.add_argument("--open", action="store_true", help="启动后自动打开浏览器")
     args = parser.parse_args()
-    try:
-        data_source.DEMO_TIME = datetime.strptime(args.demo_time, "%H:%M").time() if args.demo_time else None
-    except ValueError:
-        parser.error("--demo-time 需要有效的 24 小时时分，例如 09:05")
 
     try:
         from ortools.sat.python import cp_model  # noqa: F401

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
+from copy import copy
 from datetime import datetime
 from functools import wraps
 from threading import Lock
@@ -22,6 +23,7 @@ from typing import Dict, List, Optional
 
 from . import data_source
 from . import rules
+from . import service
 from .estimator import QueueEstimator
 from .models import Patient, Prescription
 
@@ -91,6 +93,7 @@ def _to_dict(p: Patient) -> dict:
         "status": p.status,
         "prescription": rx.to_dict() if rx else None,
         "tickets": dict(p.tickets),
+        "fixed_prefix": list(p.fixed_prefix),
     }
 
 
@@ -124,6 +127,13 @@ def register(name: str, age: int, gender: str, dept_code: str,
 def get_patient(patient_id: str) -> Optional[dict]:
     p = _PATIENTS.get(patient_id)
     return _to_dict(p) if p else None
+
+
+def planning_snapshot(patient_id: str):
+    """一次读取本次就诊的号码、顺序和医嘱，求解时释放写锁。"""
+    with _BOOKING_LOCK:
+        patient = get_patient(patient_id)
+        return patient, copy(get_by_patient(patient_id)) if patient else None
 
 
 def list_patients(dept_code: Optional[str] = None) -> List[dict]:
@@ -171,9 +181,10 @@ def issue(patient_id: str, items: List[str], doctor: str = "门诊医生",
         raise ValueError("未知检查项目：" + "、".join(unknown))
     states, confirmed = rules.normalize_checks(states, confirmed)
     selected = set(cleaned)
+    dependencies = rules.dependencies_for(cleaned, confirmed=confirmed)
     missing = [
         f"「{catalog[dep.after].name}」缺少前置检查「{catalog[dep.before].name}」"
-        for dep in rules.dependencies_for(cleaned, confirmed=confirmed)
+        for dep in dependencies
         if dep.before not in selected
     ]
     if missing:
@@ -194,6 +205,38 @@ def issue(patient_id: str, items: List[str], doctor: str = "门诊医生",
     _PRESCRIPTIONS[rx.prescription_id] = rx
     patient.status = "issued"
     patient.prescription_id = rx.prescription_id
+    retained = []
+    changes = []
+    for code in patient.fixed_prefix:
+        if code not in selected:
+            continue
+        required = [catalog[d.before].name for d in dependencies
+                    if d.after == code and d.before in selected and d.before not in retained]
+        if required:
+            changes.append(f"新医嘱要求先做「{'、'.join(required)}」，已解除「{catalog[code].name}」的固定顺序，保留原票号")
+        else:
+            retained.append(code)
+    patient.fixed_prefix = retained
+    rx.note = "。".join(changes)
+    return rx
+
+
+@_booking_write
+def set_patient_fasting(patient_id: str, prescription_id: str, confirmed: Optional[bool]) -> Prescription:
+    """只更新当前医嘱的患者空腹声明，换单后必须重新确认。"""
+    if patient_id not in _PATIENTS:
+        raise KeyError(f"未知患者：{patient_id}")
+    rx = get_by_patient(patient_id)
+    if rx is None or rx.prescription_id != prescription_id:
+        raise ValueError("医嘱已变更，请刷新当前医嘱后再确认空腹状态")
+    if confirmed is not None and type(confirmed) is not bool:
+        raise ValueError("请提交有效的空腹确认结果")
+    catalog = rules.build_catalog()
+    if not any(catalog[code].requires_fasting for code in rx.items):
+        raise ValueError("本单没有需要确认空腹的检查项目")
+    if confirmed is True and rx.states.get("S01") is False:
+        raise ValueError("医生已记录当前未满足空腹条件，请联系开单医生核实")
+    rx.patient_fasting = confirmed
     return rx
 
 
@@ -240,25 +283,32 @@ def missing_prerequisites(patient_id: str, items: List[str]) -> List[List[str]]:
     return [[after, *sorted(pre)] for after, pre in missing.items()]
 
 
-def ticket_blockers(rx, catalog, queues, *, now, batch=None) -> Dict[str, List[str]]:
-    """列表按各项单独取号估算，提交时则计入同一批次的前序占号。"""
-    if rx is None:
-        return {}
-    estimator = QueueEstimator(queues.values())
-    offsets = {}
+def _next_ticket_numbers(rx, catalog, queues, batch, taken):
+    numbers = {}
     issued_per_department = Counter()
-    taken = _PATIENTS[rx.patient_id].tickets
     for code in rx.items if batch is None else batch:
         if code in taken:
             continue
         dept = catalog[code].department
         queue = queues.get(dept)
         if queue and queue.next_ticket is not None and queue.serving_no is not None:
-            number = queue.next_ticket + issued_per_department[dept]
-            offsets[code] = estimator.call_offset(dept, number)
+            numbers[code] = queue.next_ticket + issued_per_department[dept]
             if batch is not None:
                 issued_per_department[dept] += 1
-    blockers = rules.exam_blockers(rx.items, rx.states, rx.confirmed_prerequisites, catalog, now=now)
+    return numbers
+
+
+def ticket_blockers(rx, catalog, queues, *, now, batch=None, taken=None) -> Dict[str, List[str]]:
+    """列表按各项单独取号估算，提交时则计入同一批次的前序占号。"""
+    if rx is None:
+        return {}
+    estimator = QueueEstimator(queues.values())
+    if taken is None:
+        taken = _PATIENTS[rx.patient_id].tickets
+    numbers = _next_ticket_numbers(rx, catalog, queues, batch, taken)
+    offsets = {code: estimator.call_offset(catalog[code].department, number) for code, number in numbers.items()}
+    blockers = rules.exam_blockers(rx.items, rx.states, rx.confirmed_prerequisites, catalog, now=now,
+                                 patient_fasting_status=rx.fasting_status)
     deps = rules.dependencies_for(rx.items, confirmed=rx.confirmed_prerequisites)
     for dep in deps:
         if dep.before not in rx.items:
@@ -274,8 +324,33 @@ def ticket_blockers(rx, catalog, queues, *, now, batch=None) -> Dict[str, List[s
     return projected
 
 
+def _validate_fixed_booking(patient, rx, pending, prefix, catalog, queues, now):
+    predicted = {**patient.tickets, **_next_ticket_numbers(rx, catalog, queues, pending, patient.tickets)}
+    options = dict(now=now, states=queues, preparation=rx.states, confirmed=rx.confirmed_prerequisites,
+                   patient_fasting_status=rx.fasting_status)
+    plan = service.recommend(rx.items, tickets=predicted, fixed_prefix=prefix, **options)
+    unavailable = {row["code"]: row["reasons"] for row in plan.deferred}
+    rejected = [message for code in pending for message in unavailable.get(code, ())]
+    if rejected:
+        rejected = list(dict.fromkeys(rejected))
+        rejected.sort(key=lambda message: "时间窗" not in message)
+        raise ValueError("；".join(rejected) + " 请调整取号顺序后重试。")
+    active_prefix = [code for code in prefix if code not in unavailable]
+    if plan.order()[:len(active_prefix)] != active_prefix or not set(pending).issubset(plan.order()):
+        raise ValueError("暂时无法核实这组项目的执行顺序，请调整取号顺序后重试")
+    # 非自选项目可以因自身的准备条件或时间窗另约。只有本次选择新挤出
+    # 了原可安排的项目时才拦截，以免无关项目阻塞整张医嘱。
+    window_conflicts = [row for row in plan.deferred if any("时间窗" in msg for msg in row["reasons"])]
+    if window_conflicts:
+        previous = service.recommend(rx.items, tickets=patient.tickets, fixed_prefix=patient.fixed_prefix, **options)
+        newly_blocked = [row["reasons"][0] for row in window_conflicts if row["code"] in previous.order()]
+        if newly_blocked:
+            raise ValueError("；".join(newly_blocked) + " 请调整取号顺序，先安排有时间窗的项目。")
+
+
 @_booking_write
-def take_tickets(patient_id: str, items: List[str]) -> Dict[str, object]:
+def take_tickets(patient_id: str, items: List[str], *, mode: str = "recommended",
+                 prescription_id: Optional[str] = None) -> Dict[str, object]:
     """按给定顺序为若干检查项目取号——每个项目一个号。
 
     号由叫号系统按科室发放，同一科室连续取会拿到相邻号；
@@ -284,12 +359,16 @@ def take_tickets(patient_id: str, items: List[str]) -> Dict[str, object]:
     p = _PATIENTS.get(patient_id)
     if p is None:
         raise KeyError(f"未知患者：{patient_id}")
+    if mode not in ("recommended", "custom"):
+        raise ValueError("请选择按推荐顺序或自选顺序取号")
+    if prescription_id is not None and prescription_id != p.prescription_id:
+        raise ValueError("医嘱已更新，请刷新检查清单后重新选择取号项目")
 
     catalog = rules.build_catalog()
     allowed = set(remaining_items(patient_id))
     pending = [code for code in dict.fromkeys(map(str, items)) if code in allowed]
     if not pending:
-        return {"tickets": dict(p.tickets), "issued": []}
+        return {"tickets": dict(p.tickets), "issued": [], "fixed_prefix": list(p.fixed_prefix)}
     rx = get_by_patient(patient_id)
     now = data_source.planning_now()
     queues = data_source.get_snapshot(now)
@@ -309,14 +388,24 @@ def take_tickets(patient_id: str, items: List[str]) -> Dict[str, object]:
     if messages:
         raise ValueError("；".join(dict.fromkeys(messages)))
 
+    prefix = [*p.fixed_prefix, *pending] if mode == "custom" else list(p.fixed_prefix)
+    if prefix:
+        _validate_fixed_booking(p, rx, pending, prefix, catalog, queues, now)
+
     issued: List[dict] = []
     for code in pending:
         exam = catalog[code]
         res = data_source.take_ticket(exam.department, now=now)
         if not res.get("ok"):
-            raise ValueError(res.get("error") or f"{exam.name} 取号失败")
+            error = res.get("error") or f"{exam.name}取号失败"
+            if issued:
+                issued_text = "、".join(f"「{row['name']}」{row['ticket']}号" for row in issued)
+                error = f"{error}。已取到{issued_text}，请刷新后继续为剩余项目取号"
+            raise ValueError(error)
         ticket = int(res["ticket"])
         p.tickets[code] = ticket
+        if mode == "custom":
+            p.fixed_prefix.append(code)
         issued.append({
             "code": code,
             "name": exam.name,
@@ -327,7 +416,7 @@ def take_tickets(patient_id: str, items: List[str]) -> Dict[str, object]:
             "wait_minutes": res.get("wait_minutes"),
         })
 
-    return {"tickets": dict(p.tickets), "issued": issued}
+    return {"tickets": dict(p.tickets), "issued": issued, "fixed_prefix": list(p.fixed_prefix)}
 
 
 def get_by_patient(patient_id: str) -> Optional[Prescription]:

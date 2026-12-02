@@ -126,7 +126,7 @@ def load_default_instance():
     now_min = now.hour * 60 + now.minute
     windows = {
         w.exam: (w.open_minute - now_min, w.close_minute - now_min)
-        for w in rules_mod.build_windows()
+        for w in rules_mod.active_windows()
         if w.exam in codes
     }
     return now, states, codes, depts, svc, names, waits, deps, windows

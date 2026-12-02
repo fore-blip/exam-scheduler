@@ -10,7 +10,7 @@
 
 规划基准时刻
 ------------
-Web 推荐和取号在每次请求按本机当前时间规划。启动时可指定 --demo-time HH:MM 固定演示时分。
+Web 推荐和取号在每次请求读取本机当前时间，作为预计行程的起点。
 SNAPSHOT_TIME 保留给命令行内置算例和可复现的验证。
 
 接口约定
@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.request
-from datetime import datetime, time as clock_time
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError
 
@@ -47,12 +47,10 @@ CACHE_TTL = 2.0                           # 秒。避免每个请求都打一次
 
 # 固定算例独立于 Web 服务时钟。
 SNAPSHOT_TIME = datetime(2026, 10, 31, 9, 5)
-DEMO_TIME: Optional[clock_time] = None
 
 
 def planning_now() -> datetime:
-    current = datetime.now()
-    return current if DEMO_TIME is None else datetime.combine(current.date(), DEMO_TIME)
+    return datetime.now()
 
 # 本地兜底数据（远程可用时不会用到）
 DEPARTMENT_SNAPSHOT: Dict[str, dict] = {

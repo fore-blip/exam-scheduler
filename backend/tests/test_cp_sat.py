@@ -81,7 +81,8 @@ class RecommendationIntegrationTests(TestCase):
         self.assertEqual(blocked["status"], "PREPARATION_REQUIRED")
         self.assertIn("膀胱充盈", " ".join(blocked["conflicts"]))
 
-        prescriptions.issue(patient_id, items, dept_code="lab", states={"S01": True, "S02": True})
+        rx = prescriptions.issue(patient_id, items, dept_code="lab", states={"S01": True, "S02": True})
+        prescriptions.set_patient_fasting(patient_id, rx.prescription_id, True)
         result = build_recommend_payload({"patient_id": patient_id})
         self.assertEqual(result["algorithm"], "CP-SAT")
         self.assertEqual(result["status"], "OPTIMAL")
@@ -104,7 +105,8 @@ class RecommendationIntegrationTests(TestCase):
     def test_existing_ticket_and_unconfirmed_preparation_on_a_mixed_order(self):
         patient = "P001"
         items = ["EX15", "EX19", "EX24", "EX30", "EX20"]
-        prescriptions.issue(patient, items, states={"S01": True})
+        rx = prescriptions.issue(patient, items, states={"S01": True})
+        prescriptions.set_patient_fasting(patient, rx.prescription_id, True)
         with patch.object(data_source, "take_ticket", return_value={"ok": True, "ticket": 2}):
             prescriptions.take_tickets(patient, ["EX15"])
         prescriptions.issue(patient, items)
@@ -123,7 +125,8 @@ class RecommendationIntegrationTests(TestCase):
         self.assertNotIn("start_at", deferred["EX15"])
         self.assertEqual(result["comparison"], {})
 
-        prescriptions.issue(patient, items, states={"S01": True, "S02": True})
+        rx = prescriptions.issue(patient, items, states={"S01": True, "S02": True})
+        prescriptions.set_patient_fasting(patient, rx.prescription_id, True)
         updated = build_recommend_payload({"patient_id": patient})
         self.assertTrue(updated["feasible"])
         self.assertEqual(updated["deferred"], [])

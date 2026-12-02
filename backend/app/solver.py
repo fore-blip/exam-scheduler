@@ -489,7 +489,7 @@ class ExamScheduler:
             return Plan(
                 feasible=False,
                 status="INFEASIBLE",
-                conflicts=["在给定约束与时间窗下找不到可行顺序，请检查前置依赖与预约时段"],
+                conflicts=["当前检查条件下找不到可执行顺序，请核对前置检查和已取号码"],
                 nodes=stats["nodes"],
                 elapsed_ms=elapsed_ms,
             )

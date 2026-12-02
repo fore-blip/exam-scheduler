@@ -2,11 +2,13 @@
 
 from datetime import datetime, timedelta
 from unittest import TestCase
+from unittest.mock import patch
 
 from backend.app import rules, service
 from backend.app.models import DepartmentState
 
 
+@patch.object(rules, "ENFORCE_OPENING_HOURS", True)
 class TimeWindowDiagnosticsTests(TestCase):
     def setUp(self):
         self.states = {

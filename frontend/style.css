@@ -207,7 +207,7 @@
   .step .l2{font-size:12.5px;color:var(--muted);margin-top:3px;font-variant-numeric:tabular-nums}
   .step .reason{font-size:12px;color:var(--faint);margin-top:4px}
 
-  /* 「已挂号 / 未挂号」分组标题 */
+  /* 「已取号 / 待取号」分组标题 */
   .step-group{
     display:flex;align-items:center;gap:8px;padding:18px 0 6px;
     font-size:11.5px;color:var(--muted);list-style:none;
@@ -429,7 +429,7 @@
     .visit-state{margin-left:0;width:100%}
   }
 
-  /* ==================== 挂号页 ==================== */
+  /* ==================== 取号页 ==================== */
 
   .tk-list{display:flex;flex-direction:column;gap:9px}
   .tk-guide{margin:9px 0 13px;font-size:13px;color:#526174}
@@ -442,7 +442,7 @@
   .tk-row.on{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent) inset}
   .tk-row.done{background:#F6F8FA;cursor:default;opacity:.85}
   .tk-row.done:hover{border-color:var(--line);background:#F6F8FA}
-  /* 前置没挂号时锁住：必须先挂前置项 */
+  /* 前置未取号时锁住：必须先选前置项 */
   .tk-row.locked{background:#FBF9F6;cursor:not-allowed}
   .tk-row.locked:hover{border-color:var(--line);background:#FBFCFD}
   .tk-row.locked .tk-ord{background:#E3E8EF;color:#8A96A3}
@@ -478,15 +478,10 @@
 
   /* ==================== 确认弹窗 ==================== */
 
-  .modal{
-    position:fixed;inset:0;z-index:60;background:rgba(22,32,44,.42);
-    display:flex;align-items:center;justify-content:center;padding:24px;
-    animation:fadein .16s ease both;
-  }
-  .modal[hidden]{display:none}
-  @keyframes fadein{from{opacity:0}to{opacity:1}}
+  .modal-card::backdrop{background:rgba(22,32,44,.42)}
   .modal-card{
-    background:#fff;border-radius:16px;padding:24px 26px;max-width:460px;width:100%;
+    background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px 26px;width:min(460px,calc(100% - 32px));
+    max-height:85vh;overflow:auto;
     box-shadow:0 20px 50px rgba(15,23,42,.26);animation:pop .18s ease both;
   }
   @keyframes pop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
@@ -501,6 +496,31 @@
   .modal-card p{margin:0;font-size:13px;color:var(--muted);line-height:1.8}
   .modal-card p b{color:var(--text);font-weight:600}
   .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
+  .fasting-panel{
+    margin-top:14px;padding:14px 16px;border:1px solid var(--line);border-radius:11px;
+    background:#FBFCFD;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  }
+  .fasting-panel[hidden]{display:none}
+  .fasting-panel h3{margin:0;font-size:14px}
+  .fasting-panel p{margin:5px 0 0;font-size:12.5px;color:var(--muted);line-height:1.6}
+  .fasting-panel .fasting-controls{display:flex;gap:8px;flex-wrap:wrap}
+  .fasting-panel .fasting-status{font-weight:500;color:var(--accent)}
+  .fasting-panel .fasting-warning{color:#89531C}
+  .rx-review{
+    color:var(--text);width:min(460px,calc(100% - 32px));max-height:85vh;overflow:auto;
+    border:1px solid var(--line);border-radius:16px;padding:22px 24px;
+    box-shadow:0 20px 50px rgba(15,23,42,.26);
+  }
+  .rx-review::backdrop{background:rgba(22,32,44,.42)}
+  .rx-review h3{font-size:17px;margin:0 0 7px}
+  .rx-review h4{font-size:13px;margin:16px 0 6px}
+  .rx-review p,.rx-review ul{margin:0;font-size:13px;color:var(--muted);line-height:1.7}
+  .rx-review ul{padding-left:20px}
+  .rx-review .review-items{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0}
+  .review-items li{background:var(--accent-soft);color:#215C54;border-radius:6px;padding:3px 8px}
+  #rxReviewError{color:#89531C;margin-top:12px}
+  .step[data-fixed-order] .idx{background:var(--accent);color:white}
+  .step .fixed-label{font-size:11.5px;color:var(--accent);font-weight:500}
 
   .tk-hint{
     margin-top:12px;font-size:12.5px;color:#8A4B08;line-height:1.7;
@@ -518,7 +538,7 @@
     padding:0 0 26px;letter-spacing:.3px;user-select:all;
   }
 
-  /* 路线标题旁的「已按挂号重排」标记 */
+  /* 路线标题旁的「已按取号重排」标记 */
   .reorder-tag{
     font-size:11px;font-weight:500;padding:2px 8px;border-radius:6px;
     background:#E9F5F2;color:#0F766E;border:1px solid #BFE3DA;margin-left:8px;

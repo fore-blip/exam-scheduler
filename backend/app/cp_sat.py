@@ -33,6 +33,13 @@ class _Timing:
 class CpSatExamScheduler(ExamScheduler):
     """使用与原模拟器相同的输入和 Plan，按整数秒建模。"""
 
+    def __init__(self, *args, fixed_prefix=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fixed_prefix = tuple(fixed_prefix)
+        self._fixed_idx = tuple(self._index[code] for code in self.fixed_prefix)
+        if self.fixed_prefix:
+            self.set_ticket_block(self.fixed_prefix)
+
     def solve(self, *, reference_order=None, time_limit=5.0, enforce_window_closing=True, fixed_order=False):
         from ortools.sat.python import cp_model
 
@@ -82,11 +89,18 @@ class CpSatExamScheduler(ExamScheduler):
         if fixed_order:
             if len(reference) != size or {i + 1 for i in reference[:len(prefix)]} != prefix:
                 raise ValueError("待验证顺序必须覆盖全部项目并满足已取号前缀")
+            if tuple(reference[:len(self._fixed_idx)]) != self._fixed_idx:
+                raise ValueError("待验证路线必须保持患者已选顺序")
             # 顺序固定时，直接连接相邻步骤。其余时间、前置、窗口及叫号约束与自由求解完全一致。
             tour = [0, *(i + 1 for i in reference), 0]
             arcs = {edge: model.new_constant(1) for edge in zip(tour, tour[1:])}
         else:
             arcs = add_route_circuit(model, size, prefix)
+            previous = 0
+            for i in self._fixed_idx:
+                node = i + 1
+                model.add(arcs[previous, node] == 1)
+                previous = node
         self._connect(model, arcs, timings, launch, travel_time)
         intervals = []
         late_windows = []
@@ -135,7 +149,7 @@ class CpSatExamScheduler(ExamScheduler):
             raise RuntimeError(f"CP-SAT 模型参数无效：{model.validate()}")
         nodes = solver.num_branches
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            message = ("在给定约束与时间窗下找不到可行顺序，请检查前置依赖与预约时段"
+            message = ("当前检查条件下找不到可执行顺序，请核对前置检查和已取号码"
                        if status == cp_model.INFEASIBLE else "求解时限内尚未找到可行路线，请稍后重试")
             return Plan(feasible=False, status=solver.status_name(status), conflicts=[message],
                         nodes=nodes, elapsed_ms=(time.perf_counter() - started) * 1000)
@@ -202,6 +216,8 @@ class CpSatExamScheduler(ExamScheduler):
             while len(finish) < len(self.exams):
                 remaining = set(self._prereq).difference(finish)
                 choices = self._block_idx & remaining or remaining
+                if len(finish) < len(self._fixed_idx):
+                    choices = {self._fixed_idx[len(finish)]}
                 candidates = [item for i in choices if (item := self._candidate(i, now, finish)) is not None]
                 if not candidates:
                     break
@@ -263,7 +279,8 @@ class CpSatExamScheduler(ExamScheduler):
         prerequisites = {before for edges in self._prereq.values() for before, _ in edges}
         previous = {}
         for i, (exam, timing) in enumerate(zip(self.exams, timings)):
-            if exam.code in self.tickets or self._prereq[i] or self._external[i] or i in prerequisites:
+            if (i in self._fixed_idx or exam.code in self.tickets or self._prereq[i]
+                    or self._external[i] or i in prerequisites):
                 continue
             key = (exam.department, exam.service_minutes, self._windows.get(i), i in self._block_idx)
             if key in previous:

@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from unittest import TestCase
+from unittest.mock import patch
 
 from backend.app import rules, service
 from backend.app.models import DepartmentState
@@ -49,6 +50,7 @@ class RecommendationAvailabilityTests(TestCase):
         self.assertEqual(plan.recommended_order(), ["EX24", "EX20"])
         self.assertIn("缺少前置检查「心电图」", plan.deferred[0]["reasons"][0])
 
+    @patch.object(rules, "ENFORCE_OPENING_HOURS", True)
     def test_closed_window_precedes_pending_preparation(self):
         plan = service.recommend(["EX19", "EX34", "EX24"], now=self.now.replace(hour=14), states=self.states)
         self.assertEqual(plan.order(), ["EX24"])
@@ -56,6 +58,7 @@ class RecommendationAvailabilityTests(TestCase):
         self.assertIn("时间窗", plan.conflicts[0])
         self.assertIn("膀胱充盈", plan.conflicts[1])
 
+    @patch.object(rules, "ENFORCE_OPENING_HOURS", True)
     def test_projected_window_failure_keeps_other_exams(self):
         plan = service.recommend(["EX24", "EX34"], now=self.now.replace(hour=10, minute=55),
                                  states=self.states)
@@ -64,6 +67,7 @@ class RecommendationAvailabilityTests(TestCase):
         self.assertIn("预计开始时间超过", plan.deferred[0]["reasons"][0])
         self.assertEqual(plan.route_status, "OPTIMAL")
 
+    @patch.object(rules, "ENFORCE_OPENING_HOURS", True)
     def test_zero_optimization_budget_yields_verified_complete_route(self):
         codes = list(rules.build_catalog(include_legacy=False))
         checks = rules.exam_checks()

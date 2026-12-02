@@ -41,6 +41,14 @@ class Prescription:
     note: str = ""
     states: Dict[str, bool] = field(default_factory=dict)
     confirmed_prerequisites: List[str] = field(default_factory=list)
+    patient_fasting: Optional[bool] = None
+
+    @property
+    def fasting_status(self) -> str:
+        """本单患者本人申报的空腹情况，独立于医生记录的准备条件。"""
+        if self.patient_fasting is None:
+            return "pending"
+        return "confirmed" if self.patient_fasting else "not_fasting"
 
     def to_dict(self) -> dict:
         return {
@@ -55,6 +63,7 @@ class Prescription:
             "note": self.note,
             "states": dict(self.states),
             "confirmed_prerequisites": list(self.confirmed_prerequisites),
+            "patient_fasting": self.patient_fasting,
         }
 
 
@@ -75,6 +84,7 @@ class Patient:
     prescription_id: Optional[str] = None
     # 已取到的号：检查编码 -> 号（挂号粒度是「每个检查项目一个号」）
     tickets: Dict[str, int] = field(default_factory=dict)
+    fixed_prefix: List[str] = field(default_factory=list)  # 患者通过“自选顺序”已取号的项目
 
 
 @dataclass(frozen=True)

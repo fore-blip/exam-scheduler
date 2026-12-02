@@ -187,6 +187,7 @@ RULES: List[dict] = [
 # ---------------------------------------------------------------------------
 DEFAULT_DRAIN_RATE = 1.0   # 队列消退速率：1.0 完全消退，0.0 完全不消退（保守）
 SOLVER_TIME_LIMIT = 5.0    # 单次求解时间上限（秒）
+ENFORCE_OPENING_HOURS = False  # 本轮演示全天可排检查，科室开放时段保留在规则配置中。
 
 # --- 取号与检查解耦后的参数 ---
 TRAVEL_MINUTES = 4.0       # 换科室 / 去取号的单程耗时（演示用固定值，后续可按科室距离细化）
@@ -312,7 +313,7 @@ def window_blockers(codes, catalog, *, now: datetime, call_offsets=None) -> Dict
     selected = set(codes)
     issues: Dict[str, List[str]] = {}
     minute = now.hour * 60 + now.minute + (now.second + now.microsecond / 1_000_000) / 60
-    for window in build_windows():
+    for window in active_windows():
         if window.exam not in selected:
             continue
         offset = max(0, (call_offsets or {}).get(window.exam, 0))
@@ -324,11 +325,28 @@ def window_blockers(codes, catalog, *, now: datetime, call_offsets=None) -> Dict
     return issues
 
 
-def exam_blockers(codes, states, confirmed, catalog, *, now: datetime, fasting=True) -> Dict[str, List[str]]:
+def exam_blockers(codes, states, confirmed, catalog, *, now: datetime, fasting=True,
+                  patient_fasting_status: Optional[str] = None) -> Dict[str, List[str]]:
     """按项目列出已过时间窗、准备和互斥问题。"""
     selected = set(codes)
     issues = window_blockers(codes, catalog, now=now)
     readiness = {**states, "S01": False} if not fasting else states
+    if patient_fasting_status is not None:
+        # 已开医嘱的患者须亲自申报空腹，医生记录的明确否定仍然优先。
+        if readiness.get("S01") is False:
+            reason = "医生已记录当前未满足空腹条件，请联系开单医生核实"
+        elif patient_fasting_status == "confirmed":
+            reason = None
+        elif patient_fasting_status == "not_fasting":
+            reason = "您已选择未空腹，满足空腹要求后请在患者端重新确认"
+        else:
+            reason = "请先在患者端确认您已按医嘱空腹"
+        if reason:
+            for code in codes:
+                if catalog[code].requires_fasting:
+                    issues.setdefault(code, []).append(f"「{catalog[code].name}」{reason}")
+        # S01 已统一处理（含兼容目录），其余准备条件继续取医生的记录。
+        readiness = {**readiness, "S01": True}
     for code, reason in _readiness_issues(codes, readiness, confirmed, catalog):
         issues.setdefault(code, []).append(f"{reason}，请联系开单医生核实并更新医嘱")
     for a, b, reason in mutex_pairs():
@@ -429,6 +447,11 @@ def build_windows() -> List[TimeWindow]:
         if window.rule_id in RULES_WITH_NEW_CODES:
             windows.append(replace(window, rule_id=f"{window.rule_id}-EX", exam=EQUIVALENT_CODES[window.exam]))
     return windows
+
+
+def active_windows() -> List[TimeWindow]:
+    """给推荐、取号校验与检查目录提供同一组生效的科室开放时段。"""
+    return build_windows() if ENFORCE_OPENING_HOURS else []
 
 
 def mutex_pairs() -> List[tuple[str, str, str]]:

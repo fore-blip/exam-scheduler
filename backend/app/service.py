@@ -90,6 +90,7 @@ def _prepare(
     tickets: Optional[Dict[str, int]] = None,
     preparation: Optional[Dict[str, bool]] = None,
     confirmed: Sequence[str] = (),
+    patient_fasting_status: Optional[str] = None,
 ) -> Tuple[CpSatExamScheduler, Dict[str, List[str]]]:
     """校验输入，保留每个受阻项目的原因，供剩余医嘱独立求解。"""
     rules_mod.assert_valid()
@@ -121,7 +122,8 @@ def _prepare(
 
     readiness, confirmed = rules_mod.normalize_checks(preparation, tuple(confirmed))
     blockers = rules_mod.exam_blockers(codes, readiness, confirmed, catalog,
-                                       now=now + timedelta(minutes=start_offset), fasting=fasting)
+                                       now=now + timedelta(minutes=start_offset), fasting=fasting,
+                                       patient_fasting_status=patient_fasting_status)
 
     missing_dept = sorted({e.department for e in exams if e.department not in states})
     if missing_dept:
@@ -130,7 +132,7 @@ def _prepare(
     estimator = QueueEstimator(states.values(), drain_rate=drain_rate,
                                buffer=rules_mod.ESTIMATE_BUFFER)
     now_minute = now.hour * 60 + now.minute + (now.second + now.microsecond / 1_000_000) / 60
-    windows = _shift_windows(rules_mod.build_windows(), now_minute)
+    windows = _shift_windows(rules_mod.active_windows(), now_minute)
 
     dependencies = rules_mod.dependencies_for(codes, completed or {}, confirmed)
     for dep in dependencies:
@@ -143,14 +145,14 @@ def _prepare(
     return scheduler, blockers
 
 
-def _make_scheduler(exams, dependencies, windows, estimator, start_time, completed, tickets):
+def _make_scheduler(exams, dependencies, windows, estimator, start_time, completed, tickets, fixed_prefix=()):
     codes = {exam.code for exam in exams}
     tickets = {code: number for code, number in tickets.items() if code in codes}
     block, pulled = split_ticket_block(exams, dependencies, tickets, completed)
     scheduler = CpSatExamScheduler(
         exams, dependencies, windows, estimator, start_time=start_time,
         completed=completed, tickets=tickets, travel_minutes=rules_mod.TRAVEL_MINUTES,
-        ticket_block=block,
+        ticket_block=block, fixed_prefix=fixed_prefix,
     )
     scheduler.pulled_prereqs = pulled
     scheduler.ticket_codes = [exam.code for exam in exams if exam.code in tickets]
@@ -337,12 +339,14 @@ def recommend(
     completed: Optional[Dict[str, float]] = None,
     fasting: bool = True,
     reference_order: Optional[Sequence[str]] = None,
+    fixed_prefix: Sequence[str] = (),
     drain_rate: float = rules_mod.DEFAULT_DRAIN_RATE,
     start_offset: float = 0.0,
     time_limit: float = rules_mod.SOLVER_TIME_LIMIT,
     tickets: Optional[Dict[str, int]] = None,
     preparation: Optional[Dict[str, bool]] = None,
     confirmed: Sequence[str] = (),
+    patient_fasting_status: Optional[str] = None,
 ) -> Plan:
     """给出最优检查顺序。
 
@@ -354,6 +358,7 @@ def recommend(
     completed        : 已完成项目 code -> 完成时刻（距快照的分钟数，过去为负）
     fasting          : 患者当前是否空腹
     reference_order  : 上一次推荐顺序，用于抑制推荐抖动
+    fixed_prefix     : 患者已主动取号的项目，按点击顺序占据路线开头
     drain_rate       : 队列消退速率，1.0 默认，0.0 为保守情景
     start_offset     : 距快照已过去的分钟数（重规划时使用）
     tickets          : 患者已取的号 code -> 号码。填了的项按叫号时刻固定开始时间；
@@ -362,23 +367,36 @@ def recommend(
     full, blockers = _prepare(
         exam_codes, now=now, states=states, completed=completed, fasting=fasting,
         drain_rate=drain_rate, start_offset=start_offset, tickets=tickets,
-        preparation=preparation, confirmed=confirmed,
+        preparation=preparation, confirmed=confirmed, patient_fasting_status=patient_fasting_status,
     )
     if not full.exams:
         return Plan(status="EMPTY")
 
+    by_code = {exam.code: exam for exam in full.exams}
+    prefix = [code for code in _dedup(fixed_prefix) if code in by_code]
+    positions = {code: i for i, code in enumerate(prefix)}
+    for dep in full.dependencies:
+        if (dep.after in positions and dep.before in by_code
+                and positions.get(dep.before, len(prefix)) >= positions[dep.after]):
+            blockers.setdefault(dep.after, []).append(
+                f"「{by_code[dep.after].name}」必须排在前置检查「{by_code[dep.before].name}」之后"
+            )
+
     # 只有在本轮完整组合已经证实无解时才推迟一个有时间窗的项目，保留其余可做项目。
     while True:
         pending = _pending_in_dependency_order(full, blockers)
+        # 以前已发号的自选项也可能因窗口关闭、准备撤回而暂缓。
+        # 保留其在就诊记录中的顺序，当前只固定能做的项目。
+        active_prefix = [code for code in prefix if code not in blockers]
         eligible = [exam for exam in full.exams if exam.code not in blockers]
         if not eligible:
             plan = Plan(status="EMPTY")
             break
-        scheduler = full if not pending else _make_scheduler(
+        scheduler = full if not pending and not prefix else _make_scheduler(
             eligible, full.dependencies, full.windows, full.estimator, full.start_time,
-            full.completed, full.tickets,
+            full.completed, full.tickets, active_prefix,
         )
-        plan = _solve_ready(scheduler, now, states, reference_order, time_limit)
+        plan = _solve_ready(scheduler, now, states, reference_order, time_limit, custom_order=bool(prefix))
         if plan.feasible:
             break
         if plan.status == "INFEASIBLE":
@@ -395,6 +413,11 @@ def recommend(
         break
 
     if pending:
+        if prefix:
+            preferred = sorted(pending, key=lambda item: positions.get(item["code"], len(prefix)))
+            rank = {item["code"]: i for i, item in enumerate(preferred)}
+            if all(rank[d.before] < rank[d.after] for d in full.dependencies if d.before in rank and d.after in rank):
+                pending = preferred
         plan.subset_status = plan.status
         window_messages = []
         other_messages = []
@@ -408,6 +431,9 @@ def recommend(
             plan.status = "PREPARATION_REQUIRED"
         plan.feasible = False
         plan.deferred = pending
+        paused = [by_code[code].name for code in prefix if code in blockers]
+        if paused:
+            plan.notes.append("已暂缓自选项目「" + "、".join(paused) + "」，条件满足后将恢复原先的自选顺序")
     return plan
 
 
@@ -419,7 +445,7 @@ def _pending_in_dependency_order(scheduler, blockers):
              "reasons": blockers[code]} for code in ordered]
 
 
-def _solve_ready(scheduler, now, states, reference_order, time_limit):
+def _solve_ready(scheduler, now, states, reference_order, time_limit, *, custom_order=False):
     # 块 = 挂号项 + 它们需要的、单子里还没做的前置；降级时以「挂号项」为单位重算块
     dependencies = scheduler.dependencies
 
@@ -428,14 +454,19 @@ def _solve_ready(scheduler, now, states, reference_order, time_limit):
             scheduler.exams, dependencies, {c: 1 for c in codes}, scheduler.completed
         )[0]
 
-    plan, demoted_unfit, block_dropped = solve_with_best_block(
-        scheduler, reference_order, time_limit,
-        ticket_codes=getattr(scheduler, "ticket_codes", None), closure=closure,
-    )
+    if custom_order:
+        scheduler.set_ticket_block(scheduler.fixed_prefix)
+        plan = scheduler.solve(reference_order=reference_order, time_limit=time_limit)
+        demoted_unfit, block_dropped = [], False
+    else:
+        plan, demoted_unfit, block_dropped = solve_with_best_block(
+            scheduler, reference_order, time_limit,
+            ticket_codes=getattr(scheduler, "ticket_codes", None), closure=closure,
+        )
 
     if plan.status == "UNKNOWN":
         verified = scheduler.verify_reference_route()
-        if verified is None and scheduler.ticket_block:
+        if verified is None and scheduler.ticket_block and not custom_order:
             scheduler.set_ticket_block([])
             verified = scheduler.verify_reference_route()
             if verified is not None:
@@ -458,22 +489,22 @@ def _solve_ready(scheduler, now, states, reference_order, time_limit):
             total = len(plan.steps)
             block_tickets = sum(1 for c in scheduler.ticket_block if c in scheduler.tickets)
             block_pre = len(scheduler.ticket_block) - block_tickets
-            if block_dropped:
+            if scheduler.fixed_prefix:
+                plan.notes.append(f"已按您取号的先后固定前 {len(scheduler.fixed_prefix)} 项，其余检查由 CP-SAT 重新推荐")
+            elif block_dropped:
                 plan.notes.append(
-                    "已挂号的项目按号都排不进最前（时段或前置条件不允许），"
-                    "已按全部可安排项目重新求解，个别号可能需要重取"
+                    "已根据现有号码和检查前置条件重新排好路线，部分已取号项目安排在后面。请留意过号提醒。"
                 )
             elif split and split < total:
                 extra = f"（另带 {block_pre} 项前置）" if block_pre else ""
                 plan.notes.append(
-                    f"已挂号的 {block_tickets} 项{extra}排在最前（按当前叫号重新排列），"
+                    f"已取号的 {block_tickets} 项{extra}排在最前（按当前叫号重新排列），"
                     f"其余 {total - split} 项在其后单独优化"
                 )
             elif split and split == total:
-                plan.notes.append("全部项目都已挂号，按现有号重新优化执行顺序")
+                plan.notes.append("全部项目都已取号，已按现有号码重新安排检查顺序")
             plan.notes.append(
-                "已按取号计算：各步开始时间由该号被叫到的时刻决定，"
-                "按时到场即可，早到只会站着多等"
+                "路线已计入各科室的预计叫号时间，请留意现场叫号。"
             )
             catalog = rules_mod.build_catalog()
             pulled = [c for c in getattr(scheduler, "pulled_prereqs", [])
@@ -481,33 +512,28 @@ def _solve_ready(scheduler, now, states, reference_order, time_limit):
             if pulled and not block_dropped:
                 names = "、".join(f"「{catalog[c].name}」" for c in pulled if c in catalog)
                 plan.notes.append(
-                    f"{names} 是已挂号项目的前置检查，还没挂号，但必须先做；"
-                    f"已把它一起排在最前，到场时现场取号即可"
+                    f"{names} 是已取号项目的前置检查，已安排在前面，请先为前置检查取号。"
                 )
             if demoted_unfit and not block_dropped:
                 step_by_code = {s.exam.code: s for s in plan.steps}
                 for c in demoted_unfit:
                     exam = catalog.get(c)
-                    if exam is None:
-                        continue
                     step = step_by_code.get(c)
+                    if exam is None or step is None:
+                        continue
                     call = _call_offset(scheduler, c) or 0
                     head = (
                         f"「{exam.name}」（{scheduler.tickets.get(c)} 号，"
-                        f"约 {_clock(now, call)} 叫到）"
+                        f"预计出发后 {max(0, call):.0f} 分钟叫到）"
                     )
-                    if step is not None and step.missed:
+                    if step.missed:
                         plan.notes.append(
-                            f"{head}排在最前会占掉其他检查的时间窗，只能排到 "
-                            f"{_clock(now, step.start_at)} 之后，届时号已过、需现场重新取号；"
-                            f"如果希望它排在最前，需要重取一个更早的号"
+                            f"{head}按当前路线可能过号，请到科室确认是否需要重新取号。"
                         )
                     else:
-                        start_txt = _clock(now, step.start_at) if step is not None else "后面"
-                        tail = "；其余已挂号项仍在最前" if split else ""
+                        tail = "，其余已取号项目仍在最前" if split else ""
                         plan.notes.append(
-                            f"{head}排在最前会占掉其他检查的时间窗，已安排在 {start_txt} 前后，"
-                            f"赶得上号{tail}"
+                            f"{head}已安排在出发后约 {step.start_at:.0f} 分钟开始检查{tail}。"
                         )
 
     plan.notes.extend(_build_notes(plan, scheduler.exams, scheduler.estimator, scheduler.windows))
@@ -572,9 +598,12 @@ def compare_baselines(
     *,
     medical_order: Optional[Sequence[str]] = None,
     plan: Optional[Plan] = None,
+    fixed_prefix: Sequence[str] = (),
     **kwargs,
 ) -> Dict[str, Optional[Plan]]:
     """与基线算法对比（方案 §6、§8.3：同一组任务、同一套约束、同一队列）。"""
+    if fixed_prefix:
+        return {"本方案": plan if plan is not None else recommend(exam_codes, fixed_prefix=fixed_prefix, **kwargs)}
     scheduler, blockers = _prepare(exam_codes, **kwargs)
     if blockers:
         return {"本方案": plan if plan is not None else recommend(exam_codes, **kwargs)}
@@ -643,8 +672,7 @@ def _build_notes(
 
     if plan.total_idle > 0.5:
         notes.append(
-            f"因等待前置检查结果或科室开诊，累计空转约 {plan.total_idle:.0f} 分钟"
-            f"（已尽量用其他检查填补该时段）"
+            f"各项检查之间预计有 {plan.total_idle:.0f} 分钟空档，已计入总耗时。"
         )
 
     missed = [s for s in plan.steps if s.missed]
