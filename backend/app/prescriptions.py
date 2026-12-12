@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from functools import wraps
 from threading import Lock
 from typing import Dict, List, Optional
@@ -28,6 +28,7 @@ from .models import Patient, Prescription
 _PATIENTS: Dict[str, Patient] = {}
 _PRESCRIPTIONS: Dict[str, Prescription] = {}
 _SEQ: Dict[str, int] = {}          # 各科室就诊号流水
+_IMAGING_SEQ: Dict[tuple[str, datetime, datetime], int] = {}
 _BOOKING_LOCK = Lock()
 
 
@@ -59,6 +60,7 @@ def _seed() -> None:
     _PATIENTS.clear()
     _PRESCRIPTIONS.clear()
     _SEQ.clear()
+    _IMAGING_SEQ.clear()
     for pid, name, age, gender, dept_code, chief in _SEEDS:
         cfg = rules.dept_of_code(dept_code)
         _PATIENTS[pid] = Patient(
@@ -91,6 +93,7 @@ def _to_dict(p: Patient) -> dict:
         "status": p.status,
         "prescription": rx.to_dict() if rx else None,
         "tickets": dict(p.tickets),
+        "imaging_bookings": dict(p.imaging_bookings),
     }
 
 
@@ -149,7 +152,7 @@ def waiting_count(dept_code: str) -> int:
 
 @_booking_write
 def issue(patient_id: str, items: List[str], doctor: str = "门诊医生",
-          dept_code: Optional[str] = None, *, states=None, confirmed=None) -> Prescription:
+          dept_code: Optional[str] = None, *, states=None, confirmed=None, group=None) -> Prescription:
     """医生开单。
 
     dept_code 非空时做归属校验：只有患者所挂科室的医生才能开单。
@@ -170,6 +173,25 @@ def issue(patient_id: str, items: List[str], doctor: str = "门诊医生",
     if unknown:
         raise ValueError("未知检查项目：" + "、".join(unknown))
     states, confirmed = rules.normalize_checks(states, confirmed)
+    if group is not None:
+        if group not in ("routine", "imaging") or any(rules.exam_group(code) != group for code in cleaned):
+            raise ValueError("请分别开具常规检查和影像检查")
+        previous = get_by_patient(patient_id)
+        checks = rules.exam_checks()
+        related_codes = set(cleaned)
+        if previous:
+            related_codes.update(code for code in previous.items if rules.exam_group(code) == group)
+        condition_ids = {row["condition_id"] for row in checks["required_conditions"] if row["exam_id"] in related_codes}
+        if any(catalog[code].requires_fasting for code in related_codes):
+            condition_ids.add("S01")
+        rule_ids = {row["rule_id"] for row in checks["prerequisite_checks"] if row["after_exam_id"] in related_codes}
+        rule_ids.update(dep.rule_id for dep in rules.build_dependencies() if dep.after in related_codes)
+        states = {code: value for code, value in states.items() if code in condition_ids}
+        confirmed = [code for code in confirmed if code in rule_ids]
+        if previous:
+            cleaned.extend(code for code in previous.items if rules.exam_group(code) != group)
+            states = {**{code: value for code, value in previous.states.items() if code not in condition_ids}, **states}
+            confirmed.extend(code for code in previous.confirmed_prerequisites if code not in rule_ids)
     selected = set(cleaned)
     missing = [
         f"「{catalog[dep.after].name}」缺少前置检查「{catalog[dep.before].name}」"
@@ -249,7 +271,7 @@ def ticket_blockers(rx, catalog, queues, *, now, batch=None) -> Dict[str, List[s
     issued_per_department = Counter()
     taken = _PATIENTS[rx.patient_id].tickets
     for code in rx.items if batch is None else batch:
-        if code in taken:
+        if code in taken or code in rules.IMAGING_CODES:
             continue
         dept = catalog[code].department
         queue = queues.get(dept)
@@ -275,11 +297,11 @@ def ticket_blockers(rx, catalog, queues, *, now, batch=None) -> Dict[str, List[s
 
 
 @_booking_write
-def take_tickets(patient_id: str, items: List[str]) -> Dict[str, object]:
+def take_tickets(patient_id: str, items: List[str], *, group=None, appointments=None) -> Dict[str, object]:
     """按给定顺序为若干检查项目取号——每个项目一个号。
 
-    号由叫号系统按科室发放，同一科室连续取会拿到相邻号；
-    `items` 的先后决定了号的先后，这正是「挂号顺序」的含义。
+    常规号由叫号系统按科室发放，影像号按检查类型和预约时段发放。
+    `items` 的顺序决定同一队列中的发号顺序。
     """
     p = _PATIENTS.get(patient_id)
     if p is None:
@@ -288,6 +310,9 @@ def take_tickets(patient_id: str, items: List[str]) -> Dict[str, object]:
     catalog = rules.build_catalog()
     allowed = set(remaining_items(patient_id))
     pending = [code for code in dict.fromkeys(map(str, items)) if code in allowed]
+    groups = {rules.exam_group(code) for code in pending}
+    if len(groups) > 1 or (group is not None and (group not in ("routine", "imaging") or groups - {group})):
+        raise ValueError("请分别为常规检查和影像检查取号")
     if not pending:
         return {"tickets": dict(p.tickets), "issued": []}
     rx = get_by_patient(patient_id)
@@ -309,9 +334,43 @@ def take_tickets(patient_id: str, items: List[str]) -> Dict[str, object]:
     if messages:
         raise ValueError("；".join(dict.fromkeys(messages)))
 
+    bookings = {}
+    if groups == {"imaging"}:
+        if not isinstance(appointments, dict):
+            raise ValueError("请输入医院预约时段的开始时间")
+        for code in pending:
+            name = catalog[code].name
+            value = appointments.get(code)
+            try:
+                start = datetime.fromisoformat(value)
+                if start.tzinfo is not None or start.isoformat(timespec="minutes") != value:
+                    raise ValueError()
+                end = start + timedelta(hours=rules.IMAGING_SLOT_HOURS)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"请输入「{name}」的预约开始时间") from exc
+            if start.minute or start.hour not in rules.IMAGING_SLOT_STARTS:
+                raise ValueError(f"「{name}」请选择 10:00、12:00 或 14:00 的预约档位")
+            if now >= end:
+                raise ValueError(f"「{name}」的预约时段已结束，请联系医院核实预约")
+            bookings[code] = (start, end, rules.IMAGING_MODALITIES[code])
+
     issued: List[dict] = []
     for code in pending:
         exam = catalog[code]
+        if code in bookings:
+            start, end, modality = bookings[code]
+            key = (modality, start, end)
+            number = _IMAGING_SEQ.get(key, 0) + 1
+            _IMAGING_SEQ[key] = number
+            booking = {
+                "modality": modality,
+                "slot_start": start.isoformat(timespec="minutes"), "slot_end": end.isoformat(timespec="minutes"),
+            }
+            p.imaging_bookings[code] = booking
+            p.tickets[code] = number
+            issued.append({"code": code, "name": exam.name, "department": exam.department,
+                           "ticket": number, "appointment_queue": booking})
+            continue
         res = data_source.take_ticket(exam.department, now=now)
         if not res.get("ok"):
             raise ValueError(res.get("error") or f"{exam.name} 取号失败")
@@ -339,6 +398,40 @@ def get_by_patient(patient_id: str) -> Optional[Prescription]:
 
 def get(prescription_id: str) -> Optional[Prescription]:
     return _PRESCRIPTIONS.get(prescription_id)
+
+
+def imaging_queue_snapshot(now: datetime, *, day: date | None = None) -> List[dict]:
+    catalog = rules.build_catalog()
+    with _BOOKING_LOCK:
+        queues = sorted(_IMAGING_SEQ.items())
+        bookings_by_queue = {}
+        for patient in _PATIENTS.values():
+            for code, booking in patient.imaging_bookings.items():
+                if day is not None and booking["slot_start"][:10] != day.isoformat():
+                    continue
+                key = (booking["modality"], booking["slot_start"], booking["slot_end"])
+                bookings_by_queue.setdefault(key, []).append({
+                    "patient_name": patient.name, "visit_no": patient.visit_no,
+                    "patient_id": patient.patient_id,
+                    "exam_name": catalog[code].name, "ticket": patient.tickets[code],
+                })
+    snapshot = []
+    for (modality, start, end), count in queues:
+        if day is not None and start.date() != day:
+            continue
+        start_text = start.isoformat(timespec="minutes")
+        end_text = end.isoformat(timespec="minutes")
+        bookings = bookings_by_queue.get((modality, start_text, end_text), [])
+        snapshot.append({
+            "modality": modality,
+            "slot_start": start_text,
+            "slot_end": end_text,
+            "issued_count": count,
+            "patient_count": len({booking["patient_id"] for booking in bookings}),
+            "bookings": sorted(bookings, key=lambda booking: booking["ticket"]),
+            "status": "closed" if now >= end else "active" if now >= start else "upcoming",
+        })
+    return snapshot
 
 
 @_booking_write
