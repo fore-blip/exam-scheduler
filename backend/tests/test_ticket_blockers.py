@@ -36,8 +36,15 @@ class TicketBlockerTests(TestCase):
             with self.assertRaisesRegex(ValueError, reason):
                 prescriptions.take_tickets("P001", ["EX01", code])
         self.upstream.assert_not_called()
-        free_order = prescriptions.take_tickets("P001", ["EX24", "EX01"])
-        self.assertEqual([row["code"] for row in free_order["issued"]], ["EX24", "EX01"])
+        with self.assertRaisesRegex(ValueError, "分别"):
+            prescriptions.take_tickets("P001", ["EX24", "EX01"])
+        self.upstream.assert_not_called()
+        for group, code in [("imaging", "EX24"), ("routine", "EX01")]:
+            free_order = prescriptions.take_tickets(
+                "P001", [code], group=group,
+                appointments={"EX24": "2026-11-01T10:00"},
+            )
+            self.assertEqual([row["code"] for row in free_order["issued"]], [code])
 
         prescriptions.issue("P001", items, states={"S01": True, "S02": True}, confirmed=["D07"])
         recovered = prescriptions.take_tickets("P001", ["EX19", "EX15", "EX38"])
@@ -67,9 +74,64 @@ class TicketBlockerTests(TestCase):
         prescriptions.issue("P001", ["EX01", "EX24", "EX25"])
         with patch.object(rules, "mutex_pairs", return_value=[("EX24", "EX25", "须确认影像项目")]):
             with self.assertRaisesRegex(ValueError, "互斥"):
-                prescriptions.take_tickets("P001", ["EX01", "EX24"])
+                prescriptions.take_tickets("P001", ["EX24"], group="imaging")
             self.upstream.assert_not_called()
             self.assertEqual(len(prescriptions.take_tickets("P001", ["EX01"])["issued"]), 1)
+
+    def test_scoped_prescriptions_keep_other_group_and_its_confirmations(self):
+        prescriptions.issue("P001", ["EX15", "EX38"], group="routine", states={"S01": True}, confirmed=["D07"])
+        rx = prescriptions.issue("P001", ["EX24", "EX25", "EX28"], group="imaging")
+        self.assertCountEqual(rx.items, ["EX15", "EX38", "EX24", "EX25", "EX28"])
+        self.assertTrue(rx.states["S01"])
+        self.assertEqual(rx.confirmed_prerequisites, ["D07"])
+        with self.assertRaisesRegex(ValueError, "分别"):
+            prescriptions.issue("P001", ["EX01", "EX24"], group="routine")
+        updated = prescriptions.issue("P001", ["EX01"], group="routine")
+        self.assertCountEqual(updated.items, ["EX01", "EX24", "EX25", "EX28"])
+        with self.assertRaisesRegex(ValueError, "分别"):
+            prescriptions.take_tickets("P001", ["EX24"], group="routine")
+        self.upstream.assert_not_called()
+
+    def test_imaging_appointments_use_independent_modality_and_time_slot_queues(self):
+        codes = ["EX24", "EX25", "EX27"]
+        for patient in ("P001", "P002", "P003"):
+            prescriptions.issue(patient, codes, group="imaging")
+        with patch.object(data_source, "planning_now", return_value=datetime(2026, 11, 1, 9, 5)):
+            start = "2026-11-01T10:00"
+            with self.assertRaisesRegex(ValueError, "预约开始时间"):
+                prescriptions.take_tickets("P001", codes, appointments={"EX24": start})
+            for invalid in ("08:00", "10:30", "16:00"):
+                with self.assertRaisesRegex(ValueError, "预约档位"):
+                    prescriptions.take_tickets("P001", ["EX24"], appointments={
+                        "EX24": f"2026-11-01T{invalid}",
+                    })
+            with patch.object(data_source, "planning_now", return_value=datetime(2026, 11, 1, 12)):
+                with self.assertRaisesRegex(ValueError, "预约时段已结束"):
+                    prescriptions.take_tickets("P001", ["EX24"], appointments={"EX24": start})
+            first = prescriptions.take_tickets(
+                "P001", codes, appointments=dict.fromkeys(codes, start),
+            )
+            self.assertEqual(first["tickets"], dict.fromkeys(codes, 1))
+            second = prescriptions.take_tickets("P002", ["EX25"], appointments={"EX25": start})
+            third = prescriptions.take_tickets("P003", ["EX25"], appointments={
+                "EX25": "2026-11-01T12:00",
+            })
+            self.assertEqual(second["tickets"]["EX25"], 2)
+            self.assertEqual(third["tickets"]["EX25"], 1)
+            rows = {exam["code"]: exam for exam in build_tickets_payload("P002")["exams"]}
+            self.assertEqual(rows["EX25"]["appointment_queue"]["slot_start"], start)
+            self.assertEqual(rows["EX25"]["appointment_queue"]["slot_end"], "2026-11-01T12:00")
+            self.assertIsNone(rows["EX25"]["serving_no"])
+            snapshot = prescriptions.imaging_queue_snapshot(datetime(2026, 11, 1, 12))
+            ct = [queue for queue in snapshot if queue["modality"] == "CT"]
+            self.assertEqual([(row["issued_count"], row["patient_count"], row["status"]) for row in ct],
+                             [(2, 2, "closed"), (1, 1, "active")])
+            self.assertEqual([(row["patient_id"], row["ticket"]) for row in ct[0]["bookings"]],
+                             [("P001", 1), ("P002", 2)])
+            self.assertEqual(prescriptions.imaging_queue_snapshot(
+                datetime(2026, 11, 1, 12), day=datetime(2026, 11, 2).date(),
+            ), [])
+        self.upstream.assert_not_called()
 
     def test_ticketed_prerequisite_requires_its_current_preparation(self):
         items = ["EX15", "EX18", "EX01"]

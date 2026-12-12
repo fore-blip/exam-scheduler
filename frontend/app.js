@@ -42,12 +42,14 @@ let ticketPage = null;                // 挂号页数据（项目、队列、推
 let ticketSelected = [];              // 按点击先后记录的检查编码
 let ticketError = "";
 let takingTickets = false;
+let imagingAppointments = {};
 
 /* ---------------- 医生端状态 ---------------- */
 let doctorDept = null;
 let patients = [];
 let currentPatient = null;
 let picked = new Set();
+let issuingPrescription = false;
 let preparation = {};
 let confirmedChecks = new Set();
 
@@ -98,9 +100,11 @@ function parseRoute() {
   const raw = location.pathname.replace(/\/+$/, "");
   const p = raw === "" ? "/" : raw;
   if (p === "/" || p === "/patient") return { view: "patient" };
-  if (p === "/patient/tickets") return { view: "tickets" };
+  if (p === "/patient/tickets") return { view: "tickets", group: "routine" };
+  if (p === "/patient/imaging-tickets") return { view: "tickets", group: "imaging" };
   if (p === "/doctor") return { view: "doctor", dept: "" };
   if (p === "/queues") return { view: "queues" };
+  if (p === "/queues/imaging") return { view: "imagingQueues" };
   const m = p.match(/^\/doctor\/([\w-]+)$/);
   if (m) return { view: "doctor", dept: m[1] };
   return { view: "notfound" };
@@ -128,10 +132,12 @@ async function renderRoute() {
   $("viewPatient").hidden = route.view !== "patient";
   $("viewTickets").hidden = route.view !== "tickets";
   $("viewDoctor").hidden = route.view !== "doctor";
+  $("viewImagingQueues").hidden = route.view !== "imagingQueues";
   $("viewNotFound").hidden = route.view !== "notfound";
   setQueueDashboardVisible(route.view === "queues");
 
-  const activeTab = route.view === "patient" || route.view === "tickets" ? "user" : route.view;
+  const activeTab = route.view === "patient" || route.view === "tickets" ? "user"
+    : route.view === "imagingQueues" ? "queues" : route.view;
   document.querySelectorAll("#viewTabs a").forEach((a) => {
     const active = a.dataset.view === activeTab;
     a.classList.toggle("on", active);
@@ -143,21 +149,24 @@ async function renderRoute() {
     document.title = "患者端 · 门诊检查路线规划";
     await renderPatient();
   } else if (route.view === "tickets") {
-    document.title = "挂号 · 门诊检查路线规划";
+    document.title = (route.group === "imaging" ? "影像挂号" : "挂号") + " · 门诊检查路线规划";
     await renderTicketsPage();
   } else if (route.view === "doctor") {
     document.title = "医生端 · 门诊检查路线规划";
     await renderDoctor();
   } else if (route.view === "queues") {
     document.title = "模拟叫号 · 门诊检查路线规划";
+  } else if (route.view === "imagingQueues") {
+    document.title = "影像预约明细 · 门诊检查路线规划";
+    await refreshImagingQueues();
   } else {
     document.title = "页面不存在";
   }
 }
 
 function setQueueDashboardVisible(visible) {
-  const panel = $("viewQueues");
-  panel.hidden = !visible;
+  $("viewQueues").hidden = !visible;
+  const panel = $("regularQueueDashboard");
   if (!visible) {
     queueDashboardResize?.disconnect();
     queueDashboardResize = null;
@@ -182,6 +191,55 @@ function setQueueDashboardVisible(visible) {
     resize();
   });
   panel.append(frame);
+}
+
+async function refreshImagingQueues() {
+  const currentRoute = route;
+  const status = $("imagingQueueStatus");
+  const list = $("imagingQueueList");
+  const dateInput = $("imagingQueueDate");
+  const requestedDate = dateInput.value;
+  try {
+    const query = requestedDate ? "?date=" + encodeURIComponent(requestedDate) : "";
+    const data = await api("/api/imaging-queues" + query, { cache: "no-store" });
+    if (route !== currentRoute || dateInput.value !== requestedDate) return;
+    if (!data.slot_starts) throw new Error("请重启后端以加载预约时段");
+    dateInput.value ||= data.snapshot_time.slice(0, 10);
+    const html = data.slot_starts.map((start) => {
+      const slotStart = `${dateInput.value}T${start}`;
+      const end = imagingSlotEnd(start, data.slot_hours);
+      const slotEnd = `${dateInput.value}T${end}`;
+      const state = data.snapshot_time >= slotEnd ? "已结束" : data.snapshot_time >= slotStart ? "进行中" : "未开始";
+      const queues = data.queues.filter((queue) => queue.slot_start === slotStart);
+      const groups = data.modalities.map((modality) => {
+        const queue = queues.find((item) => item.modality === modality);
+        const rows = (queue?.bookings || []).map((booking) => `<li>
+          <b>${esc(booking.ticket)} 号 · ${esc(booking.patient_name)}</b>
+          <div class="hint">${esc(booking.visit_no)} · ${esc(booking.exam_name)}</div>
+        </li>`).join("");
+        return `<section class="imaging-queue-group"><h4>${esc(modality)}</h4>
+          ${rows ? `<ul>${rows}</ul>` : '<p class="hint">暂无预约</p>'}</section>`;
+      }).join("");
+      const count = new Set(queues.flatMap((queue) => queue.bookings.map((booking) => booking.patient_id))).size;
+      return `<section class="imaging-queue-period">
+        <h3>${start}–${end} <span class="hint">${state} · ${count} 位患者</span></h3>
+        <div class="imaging-queue-grid">${groups}</div>
+      </section>`;
+    }).join("");
+    if (list.dataset.content !== html) {
+      list.innerHTML = html;
+      list.dataset.content = html;
+    }
+    status.hidden = true;
+  } catch (e) {
+    if (route !== currentRoute || dateInput.value !== requestedDate) return;
+    status.textContent = "读取影像预约队列失败：" + e.message;
+    status.hidden = false;
+  }
+}
+
+function imagingSlotEnd(start, hours) {
+  return `${String(Number(start.slice(0, 2)) + hours).padStart(2, "0")}:00`;
 }
 
 /* ==================== 数据加载 ==================== */
@@ -232,6 +290,8 @@ function refreshSubtle(snapshotTime) {
 async function poll() {
   clearTimeout(pollTimer);
   tickCount += 1;
+
+  if (route.view === "imagingQueues") await refreshImagingQueues();
 
   if (live) {
     try {
@@ -331,6 +391,7 @@ function showReg() {
   $("regPanel").hidden = false;
   $("visitPanel").hidden = true;
   $("rxPanel").hidden = true;
+  $("imagingPanel").hidden = true;
   $("result").classList.remove("show");
   $("result").innerHTML = "";
   rx = null;
@@ -433,6 +494,7 @@ function renderVisit() {
     rx = null;
     planSig = "";
     $("rxPanel").hidden = true;
+    $("imagingPanel").hidden = true;
     $("result").classList.remove("show");
     $("result").innerHTML = "";
   }
@@ -470,11 +532,17 @@ async function refreshMyStatus() {
   if (p.prescription && rx && tickCount % 2 === 0) await run();
 }
 
-function renderRx() {
-  $("rxPanel").hidden = false;
-  const taken = (myPatient && myPatient.tickets) || {};
+function examGroup(code) {
+  return BY_CODE[code]?.group || "routine";
+}
 
-  $("rxItems").innerHTML = (rx.items || []).map((c) => {
+function renderRx() {
+  const taken = (myPatient && myPatient.tickets) || {};
+  const routine = (rx.items || []).filter((code) => examGroup(code) === "routine");
+  $("rxPanel").hidden = !routine.length;
+  if (!(rx.items || []).some((code) => examGroup(code) === "imaging")) $("imagingPanel").hidden = true;
+
+  $("rxItems").innerHTML = routine.map((c) => {
     const e = BY_CODE[c] || { name: c, department: "—" };
     const color = DEPT_COLOR[e.department] || "#8899AA";
     const tk = taken[c];
@@ -488,7 +556,7 @@ function renderRx() {
     rx.patient_name + " · " + rx.department + " · " + rx.doctor +
     (rx.created_at ? " · 开单于 " + rx.created_at : "");
 
-  const remaining = (rx.items || []).filter((c) => !(c in taken));
+  const remaining = routine.filter((c) => !(c in taken));
   const btn = $("goTickets");
   btn.textContent = remaining.length ? `去挂号（${remaining.length} 项）` : "已全部挂号";
   btn.disabled = remaining.length === 0;
@@ -509,7 +577,7 @@ async function run() {
     const d = await postJSON("/api/recommend", { patient_id: pid });
     if (rx?.prescription_id !== prescriptionId || pendingPlan !== requestKey) return;
     const sig = JSON.stringify([requestKey, d.route_status, d.status, d.steps, d.deferred,
-      d.ticket_block_size, d.conflicts, d.notes, d.reminders, d.snapshot_time]);
+      d.ticket_block_size, d.conflicts, d.notes, d.reminders, d.imaging, d.snapshot_time]);
     if (sig === planSig) return;
     planSig = sig;
     renderResult(d);
@@ -528,10 +596,19 @@ async function run() {
 async function renderTicketsPage() {
   if (!myId) { await navigate("/"); return; }
   const patientId = myId;
+  const ticketRoute = route;
+  $("orderModal").hidden = true;
+  $("tkTitle").textContent = ticketRoute.group === "imaging" ? "需要挂号的影像检查" : "需要挂号的检查";
+  $("tkGuide").textContent = ticketRoute.group === "imaging"
+    ? "请选择预约日期和开始时刻。预约开放时间为 10:00–16:00，每个时段两小时。"
+    : "左侧编号是推荐顺序。可按自己的顺序点选，受限项目会显示原因。";
   ticketPage = null;
   ticketSelected = [];
+  imagingAppointments = {};
   ticketError = "";
   $("tkList").textContent = "正在读取可取号项目和推荐顺序…";
+  $("tkSelectAll").disabled = true;
+  $("tkClearAll").disabled = true;
   $("tkSubmit").disabled = true;
   $("tkSelectedOrder").hidden = true;
   $("tkHint").hidden = true;
@@ -540,10 +617,10 @@ async function renderTicketsPage() {
   try {
     const data = await api("/api/patient/" + encodeURIComponent(patientId) + "/tickets",
       { cache: "no-store" });
-    if (route.view !== "tickets" || myId !== patientId) return;
-    ticketPage = data;
+    if (route !== ticketRoute || myId !== patientId) return;
+    ticketPage = { ...data, exams: data.exams.filter((exam) => exam.group === ticketRoute.group) };
   } catch (e) {
-    if (route.view !== "tickets" || myId !== patientId) return;
+    if (route !== ticketRoute || myId !== patientId) return;
     toast("读取挂号信息失败：" + e.message);
     await navigate("/");
     return;
@@ -552,13 +629,16 @@ async function renderTicketsPage() {
 }
 
 async function refreshTicketsQuiet() {
-  if (!myId || !ticketPage || takingTickets || !$("orderModal").hidden) return;
+  if (!myId || !ticketPage || takingTickets || !$("orderModal").hidden ||
+      document.activeElement?.matches("[data-appointment]")) return;
   const patientId = myId;
+  const ticketRoute = route;
   try {
     const data = await api("/api/patient/" + encodeURIComponent(patientId) + "/tickets",
       { cache: "no-store" });
-    if (myId !== patientId || route.view !== "tickets" || takingTickets || !$("orderModal").hidden) return;
-    ticketPage = data;
+    if (myId !== patientId || route !== ticketRoute || takingTickets || !$("orderModal").hidden ||
+        document.activeElement?.matches("[data-appointment]")) return;
+    ticketPage = { ...data, exams: data.exams.filter((exam) => exam.group === ticketRoute.group) };
     renderTicketList();
   } catch (e) { /* 下一轮再试 */ }
 }
@@ -569,8 +649,10 @@ function renderTicketList() {
 
   if (!exams.length) {
     ticketSelected = [];
-    box.innerHTML = '<div class="empty"><b>没有需要挂号的检查</b><p>请先在医生端开具检查单。</p></div>';
+    box.innerHTML = '<div class="empty"><b>本类别暂无检查医嘱</b></div>';
     $("ticketCount").textContent = "已选 0 项";
+    $("tkSelectAll").disabled = true;
+    $("tkClearAll").disabled = true;
     $("tkSubmit").disabled = true;
     $("tkSelectedOrder").hidden = true;
     $("tkHint").hidden = true;
@@ -593,6 +675,29 @@ function renderTicketList() {
     selSet.add(code);
     return true;
   });
+  const orderedCodes = new Set([...(ticketPage.recommended_order || []), ...byCode.keys()]);
+  const candidates = [...orderedCodes].map((code) => byCode.get(code))
+    .filter((item) => item && !item.taken && !selSet.has(item.code) && !blockers(item).length);
+  $("tkSelectAll").disabled = takingTickets || !candidates.some((item) => !openReq(item).length);
+  $("tkSelectAll").onclick = () => {
+    if (takingTickets) return;
+    // 每次选取推荐顺序中最靠前且前置已满足的项目。
+    let item = candidates.find((exam) => !selSet.has(exam.code) && !openReq(exam).length);
+    while (item) {
+      ticketSelected.push(item.code);
+      selSet.add(item.code);
+      item = candidates.find((exam) => !selSet.has(exam.code) && !openReq(exam).length);
+    }
+    ticketError = "";
+    renderTicketList();
+  };
+  $("tkClearAll").disabled = takingTickets || !ticketSelected.length;
+  $("tkClearAll").onclick = () => {
+    if (takingTickets) return;
+    ticketSelected = [];
+    ticketError = "";
+    renderTicketList();
+  };
   const nextCode = (ticketPage.recommended_order || []).find((code) => {
     const item = byCode.get(code);
     return item && !item.taken && !selSet.has(code) && !blockers(item).length &&
@@ -607,7 +712,7 @@ function renderTicketList() {
         <div class="tk-ord">${e.order || "·"}</div>
         <div class="tk-main">
           <div class="tk-name">${esc(e.name)}${dp}</div>
-          <div class="tk-meta">已挂号</div>
+          <div class="tk-meta">${esc(e.appointment_queue ? imagingQueueText(e.appointment_queue) : "已挂号")}</div>
           ${(e.route_notes || []).map((reason) => `<div class="tk-meta tk-lock">${esc(reason)}</div>`).join("")}
         </div>
         <span class="tk-taken">${e.ticket} 号</span>
@@ -619,13 +724,13 @@ function renderTicketList() {
     const lockMessage = lockReasons.join(" ") || (missing.length ? `先挂「${missing.map(nameOf).join("、")}」，才能挂这一项` : "");
     const now = (e.next_ticket == null) ? "–" : e.next_ticket;
     const eta = (e.call_eta == null) ? "" : `（约 ${Math.round(e.call_eta)} 分后叫到）`;
-    return `<button class="tk-row ${on ? "on" : ""}${lockMessage ? " locked" : ""}" data-code="${esc(e.code)}" aria-pressed="${on}"${lockMessage ? ' aria-disabled="true"' : ""}>
+    const row = `<button type="button" class="tk-row ${on ? "on" : ""}${lockMessage ? " locked" : ""}" data-code="${esc(e.code)}" aria-pressed="${on}"${lockMessage ? ' aria-disabled="true"' : ""}>
       <div class="tk-ord">${e.order || "·"}</div>
       <div class="tk-main">
         <div class="tk-name">${esc(e.name)}${dp}${e.code === nextCode ? '<span class="next-tag">建议先挂</span>' : ""}</div>
         ${lockMessage
           ? `<div class="tk-meta tk-lock">${esc(lockMessage)}</div>`
-          : `<div class="tk-meta">
+          : e.modality ? `<div class="tk-meta">${esc(e.modality)}预约队列</div>` : `<div class="tk-meta">
           当前叫到 <b>${e.serving_no == null ? "–" : e.serving_no}</b> 号 ·
           排队 <b>${e.queue_length}</b> 人 / 约 ${Math.round(e.wait_minutes)} 分 ·
           现在取号≈<b>${now}</b> 号${eta}
@@ -634,8 +739,26 @@ function renderTicketList() {
       </div>
       <span class="tk-tick"></span>
     </button>`;
+    if (!e.modality || !on) return row;
+    const appointment = imagingAppointments[e.code] || {};
+    const hours = CATALOG.imaging_slot_hours || 2;
+    const options = (CATALOG.imaging_slot_starts || []).map((time) =>
+      `<option value="${time}"${appointment.time === time ? " selected" : ""}>${time}–${imagingSlotEnd(time, hours)}</option>`
+    ).join("");
+    return `<div>${row}<div class="tk-appointment">
+      <label>预约日期 <input type="date" data-appointment="${esc(e.code)}" data-field="date"
+        aria-label="${esc(e.name)}的预约日期" value="${esc(appointment.date || "")}"></label>
+      <label>开始时刻 <select data-appointment="${esc(e.code)}" data-field="time"
+        aria-label="${esc(e.name)}的预约开始时刻"><option value="">请选择</option>${options}</select></label>
+    </div></div>`;
   }).join("");
 
+  box.querySelectorAll("[data-appointment]").forEach((input) => {
+    input.oninput = () => {
+      const { appointment, field } = input.dataset;
+      (imagingAppointments[appointment] ||= {})[field] = input.value;
+    };
+  });
   box.querySelectorAll("button[data-code]").forEach((el) => {
     el.onclick = () => {
       const c = el.dataset.code;
@@ -718,6 +841,19 @@ function collisionHint() {
 
 function submitTickets() {
   if (takingTickets || !ticketSelected.length) return;
+  if (route.group === "imaging") {
+    if (!CATALOG.imaging_slot_starts) {
+      toast("当前后端尚未加载预约时段功能，请重启服务后刷新页面");
+      return;
+    }
+    const missing = ticketSelected.find((code) => !imagingAppointments[code]?.date || !imagingAppointments[code]?.time);
+    if (missing) {
+      toast("请选择「" + (BY_CODE[missing]?.name || missing) + "」的预约日期和开始时刻");
+      const field = imagingAppointments[missing]?.date ? "time" : "date";
+      $("tkList").querySelector(`[data-appointment="${CSS.escape(missing)}"][data-field="${field}"]`)?.focus();
+      return;
+    }
+  }
   const available = new Set(ticketPage.exams.filter((e) => !e.taken &&
     !e.route_notes?.length && !e.ticket_blockers?.length && !e.requires_absent?.length).map((e) => e.code));
   const rec = ticketPage.recommended_order.filter((code) => available.has(code));
@@ -735,12 +871,18 @@ async function doTakeTickets() {
   if (takingTickets || !ticketSelected.length) return;
   takingTickets = true;
   ticketError = "";
+  $("tkSelectAll").disabled = true;
+  $("tkClearAll").disabled = true;
   const btn = $("tkSubmit");
   btn.disabled = true;
   btn.textContent = "挂号中…";
   try {
+    const appointments = route.group === "imaging" ? Object.fromEntries(ticketSelected.map((code) => {
+      const { date, time } = imagingAppointments[code];
+      return [code, `${date}T${time}`];
+    })) : undefined;
     const r = await postJSON(`/api/patient/${encodeURIComponent(myId)}/tickets`,
-                             { items: ticketSelected });
+                             { items: ticketSelected, group: route.group, appointments });
     const nums = (r.issued || []).map((x) => `${x.name} ${x.ticket} 号`).join("、");
     toast(nums ? "挂号成功：" + nums : "已完成挂号");
     ticketSelected = [];
@@ -866,7 +1008,9 @@ function renderPatients() {
 
 function renderExamPick() {
   const grid = $("examPick");
+  const imagingGrid = $("imagingPick");
   const enabled = !!currentPatient;
+  const supportsImaging = CATALOG.exams.some((exam) => exam.group === "imaging");
   const own = doctorDept ? (doctorDept.exams || []) : [];
 
   // 本科室能开的项目排前面，方便医生快速定位
@@ -878,7 +1022,7 @@ function renderExamPick() {
     return 0;
   });
 
-  grid.innerHTML = exams.map((e) => {
+  const examCard = (e) => {
     const on = picked.has(e.code);
     const color = DEPT_COLOR[e.department] || "#8899AA";
     const isOwn = own.includes(e.code);
@@ -895,9 +1039,11 @@ function renderExamPick() {
       <span class="meta"><i class="dot" style="background:${color}"></i>${esc(e.department)} · ${e.service_minutes} 分钟</span>
       <span>${tags.join("")}</span>
     </button>`;
-  }).join("");
+  };
+  grid.innerHTML = exams.filter((e) => e.group !== "imaging").map(examCard).join("");
+  imagingGrid.innerHTML = exams.filter((e) => e.group === "imaging").map(examCard).join("");
 
-  grid.querySelectorAll("[data-code]").forEach((el) => {
+  [...grid.querySelectorAll("[data-code]"), ...imagingGrid.querySelectorAll("[data-code]")].forEach((el) => {
     el.onclick = () => {
       const c = el.dataset.code;
       if (picked.has(c)) picked.delete(c);
@@ -910,7 +1056,13 @@ function renderExamPick() {
     ? "先在上方选择一位患者"
     : (doctorDept ? "本科室：" + doctorDept.name + "，也可开其他科室项目" : "勾选本次需要做的检查");
   $("pickCount").textContent = "已选 " + picked.size + " 项";
-  $("issue").disabled = !enabled || picked.size === 0;
+  const selected = [...picked];
+  $("examServiceHint").hidden = supportsImaging;
+  $("examServiceHint").textContent = supportsImaging ? "" : "当前后端尚未加载分组开单功能，请重启服务后刷新页面。";
+  $("issue").disabled = !supportsImaging || !enabled || issuingPrescription ||
+    !selected.some((code) => examGroup(code) === "routine");
+  $("issueImaging").disabled = !supportsImaging || !enabled || issuingPrescription ||
+    !selected.some((code) => examGroup(code) === "imaging");
   renderExamChecks();
 }
 
@@ -963,28 +1115,34 @@ function autoPrereq(code) {
   });
 }
 
-async function issuePrescription() {
-  if (!currentPatient || !picked.size || !doctorDept) return;
-  const btn = $("issue");
-  btn.disabled = true;
+async function issuePrescription(group) {
+  const items = [...picked].filter((code) => examGroup(code) === group);
+  if (issuingPrescription || !currentPatient || !items.length || !doctorDept) return;
+  const label = group === "imaging" ? "影像检查单" : "常规检查单";
+  const btn = $(group === "imaging" ? "issueImaging" : "issue");
+  issuingPrescription = true;
+  $("issue").disabled = true;
+  $("issueImaging").disabled = true;
   btn.textContent = "开单中…";
   try {
     await postJSON("/api/prescription", {
       patient_id: currentPatient,
-      items: [...picked],
+      items,
+      group,
       department: doctorDept.code,        // 服务端校验归属，跨科室会被拒
       doctor: doctorDept.name + "医生",
       states: Object.fromEntries([...$("examChecks").querySelectorAll("[data-condition]")]
         .filter((select) => select.value).map((select) => [select.dataset.condition, select.value === "true"])),
       confirmed: [...$("examChecks").querySelectorAll("[data-rule]:checked")].map((checkbox) => checkbox.dataset.rule),
     });
-    toast("已开具检查单，患者端已同步");
+    toast("已开具" + label + "，患者端已同步");
     await loadDeptPatients();
   } catch (e) {
     toast("开单失败：" + e.message);
   } finally {
-    btn.textContent = "开具检查单";
-    btn.disabled = !picked.size;
+    issuingPrescription = false;
+    btn.textContent = "开具" + label;
+    if (route.view === "doctor" && route.dept) renderExamPick();
   }
 }
 
@@ -1023,6 +1181,12 @@ function segmentsOf(d) {
   return segs;
 }
 
+function imagingQueueText(booking) {
+  const { modality, slot_start, slot_end } = booking;
+  const end = slot_start.slice(0, 10) === slot_end.slice(0, 10) ? slot_end.slice(11) : slot_end.replace("T", " ");
+  return `${modality}预约队列 · ${slot_start.replace("T", " ")}–${end}`;
+}
+
 function renderResult(d) {
   const box = $("result");
   const base = parseBase(d.snapshot_time);
@@ -1031,8 +1195,30 @@ function renderResult(d) {
   const deferred = d.deferred || [];
   const conflicts = d.conflicts || [];
   const routeStatus = d.route_status || d.status;
+  const imaging = d.imaging || [];
+  $("imagingPanel").hidden = !imaging.length;
+  $("goImagingTickets").disabled = imaging.every((item) => item.ticket != null);
+  $("goImagingTickets").textContent = $("goImagingTickets").disabled ? "已全部挂号" : "影像挂号";
+  $("imagingRecommendations").innerHTML = imaging.map((item) => {
+    const status = item.appointment_queue ? imagingQueueText(item.appointment_queue)
+      : item.ticket != null ? "已挂号，请联系科室确认预约"
+        : item.reasons.length ? "暂缓挂号" : "收到医院预约提示后，填写预约时段并取号";
+    return `<div class="tk-row imaging-recommendation">
+      <div class="tk-main">
+        <div class="tk-name">${esc(item.name)}<span class="dp">${esc(item.department)}</span></div>
+        <div class="tk-meta">${esc(status)}</div>
+        ${item.reasons.map((reason) => `<div class="tk-meta tk-lock">${esc(reason)}</div>`).join("")}
+      </div>
+      ${item.ticket != null ? `<span class="tk-taken">${esc(item.ticket)} 号</span>` : ""}
+    </div>`;
+  }).join("");
 
   if (!steps.length && !deferred.length) {
+    if (imaging.length && !conflicts.length) {
+      box.classList.remove("show");
+      box.replaceChildren();
+      return;
+    }
     const msg = conflicts.map((c) => "<li>" + esc(c) + "</li>").join("");
     box.innerHTML = `<div class="alert"><b>请核对检查单</b><ul>${msg}</ul></div>`;
     box.classList.add("show");
@@ -1215,10 +1401,13 @@ $("regAgain").onclick = () => {
   toast("已退出当前就诊，可重新挂号");
 };
 
-$("issue").onclick = issuePrescription;
+$("issue").onclick = () => issuePrescription("routine");
+$("issueImaging").onclick = () => issuePrescription("imaging");
 $("resetRx").onclick = resetDemo;
 
 $("goTickets").onclick = () => navigate("/patient/tickets");
+$("goImagingTickets").onclick = () => navigate("/patient/imaging-tickets");
+$("imagingQueueDate").onchange = refreshImagingQueues;
 $("tkSubmit").onclick = submitTickets;
 
 $("orderCancel").onclick = () => { $("orderModal").hidden = true; };

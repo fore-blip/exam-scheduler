@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>门诊检查路线规划</title>
-<link rel="stylesheet" href="/style.css?v=20261130-routes">
+<link rel="stylesheet" href="/style.css?v=20261212-imaging-bookings">
 </head>
 <body>
 
@@ -85,6 +85,14 @@
     </section>
 
     <section class="panel result" id="result"></section>
+    <section class="panel" id="imagingPanel" hidden>
+      <div class="panel-head">
+        <h2>影像检查建议</h2>
+        <span class="spacer"></span>
+        <button type="button" class="btn primary" id="goImagingTickets">影像挂号</button>
+      </div>
+      <div class="tk-list" id="imagingRecommendations"></div>
+    </section>
 
     <!-- 科室候检情况 -->
     <section class="panel" id="deptPanel" hidden>
@@ -108,13 +116,19 @@
     </nav>
 
     <section class="panel">
-      <div class="panel-head">
-        <h2>需要挂号的检查</h2>
-        <span class="spacer"></span>
-        <span class="hint" id="ticketCount">已选 0 项</span>
+      <div class="panel-head tk-header">
+        <div>
+          <h2 id="tkTitle">需要挂号的检查</h2>
+          <p class="tk-guide" id="tkGuide">左侧编号是推荐顺序。可按自己的顺序点选，受限项目会显示原因。</p>
+        </div>
+        <div class="tk-selection">
+          <span class="hint" id="ticketCount">已选 0 项</span>
+          <div class="tk-selection-buttons">
+            <button type="button" class="btn" id="tkSelectAll" disabled>全选</button>
+            <button type="button" class="btn" id="tkClearAll" disabled>清空</button>
+          </div>
+        </div>
       </div>
-
-      <p class="tk-guide">左侧编号是推荐顺序。可按自己的顺序点选，受限项目会显示原因。</p>
       <div class="tk-list" id="tkList"></div>
       <p class="tk-guide" id="tkSelectedOrder" aria-live="polite" hidden></p>
       <div class="tk-hint" id="tkHint" role="status" hidden></div>
@@ -158,21 +172,41 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>检查项目</h2>
+          <h2>常规检查</h2>
           <span class="hint" id="pickHint">先在上方选择一位患者</span>
           <span class="spacer"></span>
           <span class="hint" id="pickCount">已选 0 项</span>
         </div>
         <div class="exam-grid" id="examPick"></div>
+        <div class="exam-group">
+          <div class="panel-head"><h2>影像检查</h2></div>
+          <div class="exam-grid" id="imagingPick"></div>
+        </div>
         <div id="examChecks" class="exam-checks" hidden></div>
+        <p class="tk-hint" id="examServiceHint" role="status" hidden></p>
         <div class="actions">
-          <button class="btn primary" id="issue" disabled>开具检查单</button>
+          <button class="btn primary" id="issue" disabled>开具常规检查单</button>
+          <button class="btn" id="issueImaging" disabled>开具影像检查单</button>
         </div>
       </section>
     </section>
   </section>
 
-  <section id="viewQueues" hidden></section>
+  <section id="viewQueues" hidden>
+    <div class="actions"><a class="btn" href="/queues/imaging">查看影像预约明细</a></div>
+    <div id="regularQueueDashboard"></div>
+  </section>
+  <section id="viewImagingQueues" hidden>
+    <nav class="crumb"><a href="/queues">← 返回模拟叫号</a></nav>
+    <section class="panel">
+      <div class="panel-head imaging-queue-head">
+        <h2>影像预约明细</h2>
+        <label>预约日期 <input type="date" id="imagingQueueDate"></label>
+      </div>
+      <p class="hint" id="imagingQueueStatus" role="status">正在读取影像预约队列…</p>
+      <div id="imagingQueueList"></div>
+    </section>
+  </section>
 
   <!-- 路径不存在 -->
   <section class="panel" id="viewNotFound" hidden>
@@ -199,6 +233,6 @@
   </div>
 </div>
 
-<script src="/app.js?v=20261130-routes"></script>
+<script src="/app.js?v=20261212-imaging-hours"></script>
 </body>
 </html>
