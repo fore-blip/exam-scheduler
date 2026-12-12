@@ -118,17 +118,6 @@ EXAM_CATALOG: Dict[str, dict] = {
 # 旧检查名称可能覆盖多个新版项目，只在有明确对应关系时迁移约束。
 EQUIVALENT_CODES = {"CBC": "EX01", "ECG": "EX30", "ECHO": "EX20", "US_ABD": "EX16", "PFT": "EX34"}
 RULES_WITH_NEW_CODES = {"R001", "R005", "R006"}
-IMAGING_MODALITIES = {
-    "CXR": "X 光", "EX24": "X 光", "EX25": "CT", "EX26": "CT",
-    "EX27": "核磁共振", "EX28": "核磁共振", "EX29": "核磁共振",
-}
-IMAGING_CODES = frozenset(IMAGING_MODALITIES)
-IMAGING_SLOT_HOURS = 2
-IMAGING_SLOT_STARTS = range(10, 16, IMAGING_SLOT_HOURS)
-
-
-def exam_group(code: str) -> str:
-    return "imaging" if code in IMAGING_CODES else "routine"
 
 # ---------------------------------------------------------------------------
 # 编辑区 2：耦合规则

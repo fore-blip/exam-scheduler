@@ -114,9 +114,8 @@ class RecommendationIntegrationTests(TestCase):
         })
         self.assertFalse(result["feasible"])
         self.assertEqual(result["route_status"], "OPTIMAL")
-        self.assertCountEqual(result["order"], ["EX15", "EX19", "EX30", "EX20"])
-        self.assertEqual({step["code"] for step in result["steps"]}, {"EX30", "EX20"})
-        self.assertEqual([item["code"] for item in result["imaging"]], ["EX24"])
+        self.assertCountEqual(result["order"], items)
+        self.assertEqual({step["code"] for step in result["steps"]}, {"EX24", "EX30", "EX20"})
         deferred = {item["code"]: item for item in result["deferred"]}
         self.assertEqual(set(deferred), {"EX15", "EX19"})
         self.assertEqual(deferred["EX15"]["ticket"], 2)
