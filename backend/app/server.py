@@ -116,13 +116,14 @@ def build_catalog_payload() -> Dict[str, Any]:
         "legacy_exams": [
             {"code": exam.code, "name": exam.name, "department": exam.department,
              "service_minutes": exam.service_minutes, "requires_fasting": exam.requires_fasting,
-             "group": rules_mod.exam_group(code)}
+             "group": rules_mod.exam_group(code), "modality": rules_mod.IMAGING_MODALITIES.get(code)}
             for code, exam in catalog.items() if code in rules_mod.EXAM_CATALOG
         ],
         "exams": [
             {
                 "code": e.code,
                 "group": rules_mod.exam_group(code),
+                "modality": rules_mod.IMAGING_MODALITIES.get(code),
                 "name": e.name,
                 "department": e.department,
                 "service_minutes": e.service_minutes,
@@ -388,6 +389,8 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "text/css; charset=utf-8"
         elif path.endswith(".js"):
             ctype = "application/javascript; charset=utf-8"
+        elif path.endswith(".png"):
+            ctype = "image/png"
         with open(path, "rb") as fh:
             self._send(200, fh.read(), ctype)
 
@@ -403,18 +406,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route == "/api/imaging-queues":
             now = data_source.planning_now()
-            requested_date = parse_qs(urlparse(self.path).query).get("date", [now.date().isoformat()])[0]
+            query = parse_qs(urlparse(self.path).query)
+            requested_date = query.get("date", [now.date().isoformat()])[0]
             try:
                 day = date.fromisoformat(requested_date)
             except ValueError:
                 self._send_json(400, {"error": "预约日期格式无效"})
                 return
+            queues = prescriptions.imaging_queue_snapshot(now, day=day)
+            if query.get("summary") == ["1"]:
+                for queue in queues:
+                    queue.pop("bookings")
             self._send_json(200, {
                 "modalities": list(dict.fromkeys(rules_mod.IMAGING_MODALITIES.values())),
                 "snapshot_time": _iso(now),
                 "slot_hours": rules_mod.IMAGING_SLOT_HOURS,
                 "slot_starts": [f"{hour:02d}:00" for hour in rules_mod.IMAGING_SLOT_STARTS],
-                "queues": prescriptions.imaging_queue_snapshot(now, day=day),
+                "queues": queues,
             })
             return
 
@@ -575,7 +583,7 @@ class Handler(BaseHTTPRequestHandler):
                 rx = prescriptions.issue(patient_id, items, doctor,
                                          dept_code=dept_code or None,
                                          states=body.get("states"), confirmed=body.get("confirmed"),
-                                         group=body.get("group"))
+                                         group=body.get("group"), appointments=body.get("appointments"))
             except PermissionError as exc:
                 self._send_json(403, {"error": str(exc)})
                 return

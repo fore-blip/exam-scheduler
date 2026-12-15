@@ -29,7 +29,7 @@ class TicketBlockerTests(TestCase):
 
     def test_preparation_and_external_record_gate_only_affected_items(self):
         items = ["EX01", "EX15", "EX19", "EX38", "EX24"]
-        prescriptions.issue("P001", items, states={"S01": False})
+        prescriptions.issue("P001", items, states={"S01": False}, appointments={"EX24": "2026-11-01T10:00"})
         rows = {row["code"]: row for row in build_tickets_payload("P001")["exams"]}
         for code, reason in [("EX15", "空腹"), ("EX19", "膀胱充盈"), ("EX38", "散瞳滴药")]:
             self.assertIn(reason, rows[code]["ticket_blockers"][0])
@@ -42,7 +42,6 @@ class TicketBlockerTests(TestCase):
         for group, code in [("imaging", "EX24"), ("routine", "EX01")]:
             free_order = prescriptions.take_tickets(
                 "P001", [code], group=group,
-                appointments={"EX24": "2026-11-01T10:00"},
             )
             self.assertEqual([row["code"] for row in free_order["issued"]], [code])
 
@@ -71,7 +70,8 @@ class TicketBlockerTests(TestCase):
             self.assertEqual([row["code"] for row in result["issued"]], ["EX16", "EX17"])
 
     def test_configured_mutex_does_not_block_unrelated_items(self):
-        prescriptions.issue("P001", ["EX01", "EX24", "EX25"])
+        prescriptions.issue("P001", ["EX01", "EX24", "EX25"],
+                            appointments=dict.fromkeys(["EX24", "EX25"], "2026-11-01T10:00"))
         with patch.object(rules, "mutex_pairs", return_value=[("EX24", "EX25", "须确认影像项目")]):
             with self.assertRaisesRegex(ValueError, "互斥"):
                 prescriptions.take_tickets("P001", ["EX24"], group="imaging")
@@ -80,7 +80,8 @@ class TicketBlockerTests(TestCase):
 
     def test_scoped_prescriptions_keep_other_group_and_its_confirmations(self):
         prescriptions.issue("P001", ["EX15", "EX38"], group="routine", states={"S01": True}, confirmed=["D07"])
-        rx = prescriptions.issue("P001", ["EX24", "EX25", "EX28"], group="imaging")
+        rx = prescriptions.issue("P001", ["EX24", "EX25", "EX28"], group="imaging",
+                                 appointments=dict.fromkeys(["EX24", "EX25", "EX28"], "2026-11-01T10:00"))
         self.assertCountEqual(rx.items, ["EX15", "EX38", "EX24", "EX25", "EX28"])
         self.assertTrue(rx.states["S01"])
         self.assertEqual(rx.confirmed_prerequisites, ["D07"])
@@ -94,28 +95,35 @@ class TicketBlockerTests(TestCase):
 
     def test_imaging_appointments_use_independent_modality_and_time_slot_queues(self):
         codes = ["EX24", "EX25", "EX27"]
+        start = "2026-11-01T10:00"
+        later = "2026-11-01T12:00"
+        with self.assertRaisesRegex(ValueError, "预约开始时间"):
+            prescriptions.issue("P001", codes, appointments={"EX24": start})
+        for invalid in ("08:00", "10:30", "16:00"):
+            with self.assertRaisesRegex(ValueError, "预约档位"):
+                prescriptions.issue("P001", ["EX24"], appointments={"EX24": f"2026-11-01T{invalid}"})
+        self.assertEqual(prescriptions.imaging_queue_snapshot(data_source.SNAPSHOT_TIME), [])
         for patient in ("P001", "P002", "P003"):
-            prescriptions.issue(patient, codes, group="imaging")
+            prescriptions.issue(patient, codes, group="imaging", appointments=dict.fromkeys(codes, start))
+        prescriptions.issue("P003", ["EX25"], group="imaging", appointments={"EX25": later})
+        prescriptions.issue("P001", ["EX01"], group="routine")
+        queues = prescriptions.imaging_queue_snapshot(data_source.SNAPSHOT_TIME)
+        self.assertEqual(sum(q["reserved_count"] for q in queues), 7)
+        self.assertFalse(any(q["issued_count"] for q in queues))
+        with self.assertRaisesRegex(ValueError, "患者不能修改"):
+            prescriptions.take_tickets("P001", ["EX24"], appointments={"EX24": later})
+        with patch.object(data_source, "planning_now", return_value=datetime(2026, 11, 1, 12)):
+            with self.assertRaisesRegex(ValueError, "预约时段已结束"):
+                prescriptions.take_tickets("P001", ["EX24"])
+            with self.assertRaisesRegex(ValueError, "预约时段已结束"):
+                prescriptions.issue("P004", ["EX24"], appointments={"EX24": start})
         with patch.object(data_source, "planning_now", return_value=datetime(2026, 11, 1, 9, 5)):
-            start = "2026-11-01T10:00"
-            with self.assertRaisesRegex(ValueError, "预约开始时间"):
-                prescriptions.take_tickets("P001", codes, appointments={"EX24": start})
-            for invalid in ("08:00", "10:30", "16:00"):
-                with self.assertRaisesRegex(ValueError, "预约档位"):
-                    prescriptions.take_tickets("P001", ["EX24"], appointments={
-                        "EX24": f"2026-11-01T{invalid}",
-                    })
-            with patch.object(data_source, "planning_now", return_value=datetime(2026, 11, 1, 12)):
-                with self.assertRaisesRegex(ValueError, "预约时段已结束"):
-                    prescriptions.take_tickets("P001", ["EX24"], appointments={"EX24": start})
-            first = prescriptions.take_tickets(
-                "P001", codes, appointments=dict.fromkeys(codes, start),
-            )
+            first = prescriptions.take_tickets("P001", codes)
             self.assertEqual(first["tickets"], dict.fromkeys(codes, 1))
-            second = prescriptions.take_tickets("P002", ["EX25"], appointments={"EX25": start})
-            third = prescriptions.take_tickets("P003", ["EX25"], appointments={
-                "EX25": "2026-11-01T12:00",
-            })
+            with self.assertRaisesRegex(ValueError, "已挂号"):
+                prescriptions.issue("P001", codes, appointments={"EX24": later})
+            second = prescriptions.take_tickets("P002", ["EX25"])
+            third = prescriptions.take_tickets("P003", ["EX25"])
             self.assertEqual(second["tickets"]["EX25"], 2)
             self.assertEqual(third["tickets"]["EX25"], 1)
             rows = {exam["code"]: exam for exam in build_tickets_payload("P002")["exams"]}

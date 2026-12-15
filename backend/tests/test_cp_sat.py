@@ -104,7 +104,7 @@ class RecommendationIntegrationTests(TestCase):
     def test_existing_ticket_and_unconfirmed_preparation_on_a_mixed_order(self):
         patient = "P001"
         items = ["EX15", "EX19", "EX24", "EX30", "EX20"]
-        prescriptions.issue(patient, items, states={"S01": True})
+        prescriptions.issue(patient, items, states={"S01": True}, appointments={"EX24": "2099-11-01T10:00"})
         with patch.object(data_source, "take_ticket", return_value={"ok": True, "ticket": 2}):
             prescriptions.take_tickets(patient, ["EX15"])
         prescriptions.issue(patient, items)

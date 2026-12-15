@@ -3,20 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>门诊检查路线规划</title>
-<link rel="stylesheet" href="/style.css?v=20261212-imaging-bookings">
+<meta name="theme-color" content="#499fff">
+<title>门诊检查路线规划 · 交大一附院</title>
+<link rel="stylesheet" href="/style.css?v=20261215-doctor-booking">
 </head>
 <body>
 
+<h1 class="page-title">门诊检查路线规划</h1>
 <header class="topbar">
   <div class="topbar-inner">
-    <div class="brand">
-      <div class="logo">✚</div>
-      <div>
-        <h1>门诊检查路线规划</h1>
-        <p id="subtle">正在加载…</p>
-      </div>
-    </div>
+    <img class="brand" src="/hospital.png" width="458" height="69" alt="西安交通大学第一附属医院">
     <nav class="viewtabs" id="viewTabs" aria-label="系统导航">
       <a data-view="user" href="/">患者端</a>
       <a data-view="doctor" href="/doctor">医生端</a>
@@ -26,11 +22,12 @@
 </header>
 
 <main>
+  <p id="subtle">正在加载…</p>
   <!-- ==================== 患者端 ==================== -->
   <section id="viewPatient" hidden>
 
     <!-- 第一步：挂号选科室 -->
-    <section class="panel" id="regPanel" hidden>
+    <section id="regPanel" hidden>
       <div class="panel-head">
         <h2>选择就诊科室</h2>
         <span class="hint">挂号后，只有该科室的医生能看到你的信息并开具检查</span>
@@ -38,11 +35,12 @@
 
       <div class="dept-grid" id="regDepts"></div>
 
-      <div class="reg-form">
-        <label class="field"><span>姓名</span>
-          <input id="regName" type="text" maxlength="12" placeholder="如 张三" autocomplete="off"></label>
+      <h2>就诊人基本信息</h2>
+      <div class="panel reg-form">
+        <label class="field"><span>姓名 <small>必填</small></span>
+          <input id="regName" type="text" maxlength="12" placeholder="请输入姓名" required autocomplete="off"></label>
         <label class="field"><span>年龄</span>
-          <input id="regAge" type="number" min="0" max="120" placeholder="如 42"></label>
+          <input id="regAge" type="number" min="0" max="120" placeholder="请输入年龄"></label>
         <label class="field"><span>性别</span>
           <select id="regGender">
             <option value="男">男</option>
@@ -87,7 +85,7 @@
     <section class="panel result" id="result"></section>
     <section class="panel" id="imagingPanel" hidden>
       <div class="panel-head">
-        <h2>影像检查建议</h2>
+        <h2>影像检查预约</h2>
         <span class="spacer"></span>
         <button type="button" class="btn primary" id="goImagingTickets">影像挂号</button>
       </div>
@@ -181,6 +179,7 @@
         <div class="exam-group">
           <div class="panel-head"><h2>影像检查</h2></div>
           <div class="exam-grid" id="imagingPick"></div>
+          <div id="doctorBookings" hidden></div>
         </div>
         <div id="examChecks" class="exam-checks" hidden></div>
         <p class="tk-hint" id="examServiceHint" role="status" hidden></p>
@@ -233,6 +232,6 @@
   </div>
 </div>
 
-<script src="/app.js?v=20261212-imaging-hours"></script>
+<script src="/app.js?v=20261215-doctor-booking"></script>
 </body>
 </html>
