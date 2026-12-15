@@ -28,7 +28,7 @@ class PlanningClockTests(TestCase):
     def test_same_order_closes_between_requests_and_whole_ticket_page_shares_one_snapshot(self):
         prescriptions.reset()
         self.addCleanup(prescriptions.reset)
-        prescriptions.issue("P001", ["EX24", "EX34"])
+        prescriptions.issue("P001", ["EX24", "EX34"], appointments={"EX24": "2099-11-01T10:00"})
         opening = datetime(2026, 11, 30, 10)
         closed = datetime(2026, 11, 30, 14, 27)
         with patch.object(data_source, "planning_now", side_effect=[opening, closed, closed]) as clock, \
