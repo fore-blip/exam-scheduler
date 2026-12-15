@@ -105,7 +105,8 @@ class RecommendationIntegrationTests(TestCase):
     def test_existing_ticket_and_unconfirmed_preparation_on_a_mixed_order(self):
         patient = "P001"
         items = ["EX15", "EX19", "EX24", "EX30", "EX20"]
-        rx = prescriptions.issue(patient, items, states={"S01": True})
+        rx = prescriptions.issue(patient, items, states={"S01": True},
+                                 appointments={"EX24": "2099-11-01T10:00"})
         prescriptions.set_patient_fasting(patient, rx.prescription_id, True)
         with patch.object(data_source, "take_ticket", return_value={"ok": True, "ticket": 2}):
             prescriptions.take_tickets(patient, ["EX15"])
@@ -116,8 +117,9 @@ class RecommendationIntegrationTests(TestCase):
         })
         self.assertFalse(result["feasible"])
         self.assertEqual(result["route_status"], "OPTIMAL")
-        self.assertCountEqual(result["order"], items)
-        self.assertEqual({step["code"] for step in result["steps"]}, {"EX24", "EX30", "EX20"})
+        self.assertCountEqual(result["order"], ["EX15", "EX19", "EX30", "EX20"])
+        self.assertEqual({step["code"] for step in result["steps"]}, {"EX30", "EX20"})
+        self.assertEqual([item["code"] for item in result["imaging"]], ["EX24"])
         deferred = {item["code"]: item for item in result["deferred"]}
         self.assertEqual(set(deferred), {"EX15", "EX19"})
         self.assertEqual(deferred["EX15"]["ticket"], 2)

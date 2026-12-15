@@ -38,9 +38,9 @@ class FixedPrefixTests(TestCase):
         self.assertCountEqual(verified.order(), "ABCDE")
 
     def test_batches_retry_recommended_tickets_and_reissued_prescription(self):
-        rx = prescriptions.issue("P001", ["EX01", "EX03", "EX02", "EX24", "EX30", "EX19"])
+        rx = prescriptions.issue("P001", ["EX01", "EX03", "EX02", "EX17", "EX30", "EX19"])
         # 推荐取号的顺序不会转成患者主动选择，未确认膀胱充盈的项目不影响其他项目。
-        default = prescriptions.take_tickets("P001", ["EX24"])
+        default = prescriptions.take_tickets("P001", ["EX17"])
         self.assertEqual(default["fixed_prefix"], [])
         custom = prescriptions.take_tickets("P001", ["EX03", "EX02"], mode="custom", prescription_id=rx.prescription_id)
         self.assertEqual(custom["fixed_prefix"], ["EX03", "EX02"])
@@ -62,31 +62,31 @@ class FixedPrefixTests(TestCase):
         self.assertEqual(self.take_ticket.call_count, 4)
 
     def test_legacy_prerequisite_ticket_cannot_be_skipped_by_custom_route(self):
-        prescriptions.issue("P001", ["EX30", "EX20", "EX24"])
+        prescriptions.issue("P001", ["EX30", "EX20", "EX17"])
         prescriptions.take_tickets("P001", ["EX30"])
         with self.assertRaisesRegex(ValueError, "前置检查「心电图」"):
-            prescriptions.take_tickets("P001", ["EX24", "EX20"], mode="custom")
+            prescriptions.take_tickets("P001", ["EX17", "EX20"], mode="custom")
         self.take_ticket.assert_called_once()
         self.assertEqual(prescriptions.get_patient("P001")["fixed_prefix"], [])
 
     @patch.object(rules, "ENFORCE_OPENING_HOURS", True)
     def test_chosen_prefix_cannot_push_another_exam_out_of_its_window(self):
         self.planning_now.return_value = datetime(2026, 11, 30, 10, 55)
-        prescriptions.issue("P001", ["EX24", "EX34"])
+        prescriptions.issue("P001", ["EX17", "EX34"])
         with self.assertRaisesRegex(ValueError, "肺功能.*时间窗"):
-            prescriptions.take_tickets("P001", ["EX24"], mode="custom")
+            prescriptions.take_tickets("P001", ["EX17"], mode="custom")
         self.take_ticket.assert_not_called()
         self.assertEqual(prescriptions.get_patient("P001")["fixed_prefix"], [])
-        chosen = prescriptions.take_tickets("P001", ["EX34", "EX24"], mode="custom")
-        self.assertEqual(chosen["fixed_prefix"], ["EX34", "EX24"])
-        plan = service.recommend(["EX34", "EX24"], now=self.planning_now.return_value.replace(hour=14),
+        chosen = prescriptions.take_tickets("P001", ["EX34", "EX17"], mode="custom")
+        self.assertEqual(chosen["fixed_prefix"], ["EX34", "EX17"])
+        plan = service.recommend(["EX34", "EX17"], now=self.planning_now.return_value.replace(hour=14),
                                  states=self.queues, fixed_prefix=chosen["fixed_prefix"], tickets=chosen["tickets"])
-        self.assertEqual(plan.order(), ["EX24"])
+        self.assertEqual(plan.order(), ["EX17"])
         self.assertEqual([row["code"] for row in plan.deferred], ["EX34"])
         self.assertIn("时间窗", plan.conflicts[0])
 
     def test_withdrawn_fasting_pauses_only_affected_prefix_then_restores_it(self):
-        rx = prescriptions.issue("P001", ["EX15", "EX24", "EX30"])
+        rx = prescriptions.issue("P001", ["EX15", "EX17", "EX30"])
         prescriptions.set_patient_fasting("P001", rx.prescription_id, True)
         prescriptions.take_tickets("P001", ["EX15"], mode="custom")
         prescriptions.set_patient_fasting("P001", rx.prescription_id, None)
@@ -95,12 +95,12 @@ class FixedPrefixTests(TestCase):
         options = dict(now=self.planning_now.return_value, states=self.queues,
                        fixed_prefix=custom["fixed_prefix"], tickets=custom["tickets"])
         paused = service.recommend(rx.items, patient_fasting_status=rx.fasting_status, **options)
-        self.assertEqual(paused.order(), ["EX30", "EX24"])
+        self.assertEqual(paused.order(), ["EX30", "EX17"])
         self.assertEqual([row["code"] for row in paused.deferred], ["EX15"])
         self.assertEqual(paused.block_split, 1)
         prescriptions.set_patient_fasting("P001", rx.prescription_id, True)
         resumed = service.recommend(rx.items, patient_fasting_status=rx.fasting_status, **options)
-        self.assertEqual(resumed.order(), ["EX15", "EX30", "EX24"])
+        self.assertEqual(resumed.order(), ["EX15", "EX30", "EX17"])
         self.assertEqual(resumed.block_split, 2)
 
     @patch.object(rules, "ENFORCE_OPENING_HOURS", True)
@@ -111,9 +111,9 @@ class FixedPrefixTests(TestCase):
         self.assertEqual(plan.recommended_order(), ["EX34", "EX16"])
 
     def test_new_prescription_can_add_a_prerequisite_to_a_pinned_item(self):
-        prescriptions.issue("P001", ["EX18", "EX24"], states={"S02": True})
+        prescriptions.issue("P001", ["EX18", "EX17"], states={"S02": True})
         old = prescriptions.take_tickets("P001", ["EX18"], mode="custom")
-        rx = prescriptions.issue("P001", ["EX15", "EX18", "EX24"], states={"S02": True})
+        rx = prescriptions.issue("P001", ["EX15", "EX18", "EX17"], states={"S02": True})
         self.assertIn("肝胆超声", rx.note)
         self.assertIn("膀胱超声", rx.note)
         self.assertEqual(prescriptions.get_patient("P001")["fixed_prefix"], [])
@@ -127,12 +127,12 @@ class FixedPrefixTests(TestCase):
         self.assertLess(plan.order().index("EX15"), plan.order().index("EX18"))
 
     def test_partial_queue_failure_and_retry_preserve_only_issued_preferences(self):
-        prescriptions.issue("P001", ["EX24", "EX01", "EX30"])
+        prescriptions.issue("P001", ["EX17", "EX01", "EX30"])
         self.take_ticket.side_effect = [{"ok": True, "ticket": 21}, {"ok": False, "error": "科室暂停发号"},
                                         {"ok": True, "ticket": 22}, {"ok": True, "ticket": 23}]
         with self.assertRaisesRegex(ValueError, "科室暂停发号.*心电图.*21号.*刷新"):
-            prescriptions.take_tickets("P001", ["EX30", "EX24", "EX01"], mode="custom")
+            prescriptions.take_tickets("P001", ["EX30", "EX17", "EX01"], mode="custom")
         self.assertEqual(prescriptions.get_patient("P001")["fixed_prefix"], ["EX30"])
-        retry = prescriptions.take_tickets("P001", ["EX30", "EX24", "EX01"], mode="custom")
-        self.assertEqual(retry["fixed_prefix"], ["EX30", "EX24", "EX01"])
-        self.assertEqual([row["code"] for row in retry["issued"]], ["EX24", "EX01"])
+        retry = prescriptions.take_tickets("P001", ["EX30", "EX17", "EX01"], mode="custom")
+        self.assertEqual(retry["fixed_prefix"], ["EX30", "EX17", "EX01"])
+        self.assertEqual([row["code"] for row in retry["issued"]], ["EX17", "EX01"])

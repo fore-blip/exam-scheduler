@@ -32,7 +32,8 @@ class PlanningClockTests(TestCase):
         for hour in (5, 23):
             with self.subTest(hour=hour):
                 prescriptions.reset()
-                rx = prescriptions.issue("P001", ["EX24", "EX34", "EX16", "EX30", "EX20"])
+                rx = prescriptions.issue("P001", ["EX24", "EX34", "EX16", "EX30", "EX20"],
+                                         appointments={"EX24": "2099-11-01T10:00"})
                 now = datetime(2026, 11, 30, hour, 45)
                 with patch.object(data_source, "planning_now", return_value=now) as clock, \
                      patch.object(data_source, "get_snapshot", return_value=self.queues) as snapshot, \
@@ -51,6 +52,7 @@ class PlanningClockTests(TestCase):
                     self.assertIn("空腹", rows["EX16"]["ticket_blockers"][0])
                     self.assertEqual(rows["EX20"]["requires_open"], ["EX30"])
                     self.assertEqual(rows["EX34"]["call_eta"], 5)
+                    self.assertEqual(rows["EX24"]["group"], "imaging")
                     # 推荐与取号页各自只取一次时钟与队列快照。
                     self.assertEqual(clock.call_count, 2)
                     self.assertEqual([call.args for call in snapshot.call_args_list], [(now,), (now,)])
@@ -59,11 +61,37 @@ class PlanningClockTests(TestCase):
                         prescriptions.take_tickets("P001", ["EX34", "EX16"], mode="custom")
                     upstream.assert_not_called()
                     prescriptions.set_patient_fasting("P001", rx.prescription_id, True)
-                    selected = ["EX24", "EX34", "EX16"]
-                    result = prescriptions.take_tickets("P001", selected, mode="custom")
+                    imaging_result = prescriptions.take_tickets("P001", ["EX24"], group="imaging")
+                    self.assertEqual([row["code"] for row in imaging_result["issued"]], ["EX24"])
+                    upstream.assert_not_called()
+                    selected = ["EX34", "EX16"]
+                    result = prescriptions.take_tickets("P001", selected, mode="custom", group="routine")
                     self.assertEqual([row["code"] for row in result["issued"]], selected)
                     updated = build_recommend_payload({"patient_id": "P001"})
                     self.assertTrue(updated["feasible"])
                     self.assertEqual(updated["deferred"], [])
                     self.assertEqual(updated["order"][:len(selected)], selected)
                     self.assertEqual(upstream.call_count, len(selected))
+
+    @patch.object(rules, "ENFORCE_OPENING_HOURS", True)
+    def test_opening_hours_gate_recommendation_and_booking(self):
+        prescriptions.issue("P001", ["EX24", "EX34"], appointments={"EX24": "2099-11-01T10:00"})
+        opening = datetime(2026, 11, 30, 10)
+        closed = datetime(2026, 11, 30, 14, 27)
+        with patch.object(data_source, "planning_now", side_effect=[opening, closed, closed]) as clock, \
+             patch.object(data_source, "get_snapshot", return_value=self.queues) as snapshot, \
+             patch.object(data_source, "take_ticket") as upstream:
+            morning = build_recommend_payload({"patient_id": "P001"})
+            self.assertEqual(morning["snapshot_time"], opening.isoformat())
+            self.assertTrue(morning["feasible"])
+            afternoon = build_tickets_payload("P001")
+            self.assertEqual(afternoon["snapshot_time"], closed.isoformat())
+            self.assertEqual(afternoon["recommended_order"], ["EX34"])
+            row = next(item for item in afternoon["exams"] if item["code"] == "EX34")
+            self.assertIn("时间窗", row["ticket_blockers"][0])
+            self.assertIn("时间窗", row["route_notes"][0])
+            with self.assertRaisesRegex(ValueError, "肺功能.*时间窗"):
+                prescriptions.take_tickets("P001", ["EX34"])
+            self.assertEqual(clock.call_count, 3)
+            self.assertEqual([call.args[0] for call in snapshot.call_args_list], [opening, closed, closed])
+            upstream.assert_not_called()

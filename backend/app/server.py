@@ -13,10 +13,10 @@ import argparse
 import json
 import os
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from simulator.queue_mock import DASHBOARD
 
@@ -111,14 +111,19 @@ def build_catalog_payload() -> Dict[str, Any]:
         ],
         **checks,
         "recommendation_algorithm": "CP-SAT",
+        "imaging_slot_hours": rules_mod.IMAGING_SLOT_HOURS,
+        "imaging_slot_starts": [f"{hour:02d}:00" for hour in rules_mod.IMAGING_SLOT_STARTS],
         "legacy_exams": [
             {"code": exam.code, "name": exam.name, "department": exam.department,
-             "service_minutes": exam.service_minutes, "requires_fasting": exam.requires_fasting}
+             "service_minutes": exam.service_minutes, "requires_fasting": exam.requires_fasting,
+             "group": rules_mod.exam_group(code), "modality": rules_mod.IMAGING_MODALITIES.get(code)}
             for code, exam in catalog.items() if code in rules_mod.EXAM_CATALOG
         ],
         "exams": [
             {
                 "code": e.code,
+                "group": rules_mod.exam_group(code),
+                "modality": rules_mod.IMAGING_MODALITIES.get(code),
                 "name": e.name,
                 "department": e.department,
                 "service_minutes": e.service_minutes,
@@ -157,6 +162,8 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
     fixed_prefix = []
     patient_fasting_status = None
     prescription_note = ""
+    imaging = []
+    rx = None
     # 已挂号就诊以医生确认的条件和实际发放的号码为准。
     if patient_id:
         patient, rx = visit_snapshot if visit_snapshot is not None else prescriptions.planning_snapshot(patient_id)
@@ -168,6 +175,7 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
                 "snapshot_time": _iso(now),
                 "total_minutes": 0.0, "total_wait": 0.0, "total_idle": 0.0,
                 "order": [], "steps": [], "deferred": [], "fixed_prefix": [], "route_status": "EMPTY",
+                "imaging": [],
                 "reminders": [], "comparison": {},
                 "conflicts": [f"患者「{patient_id}」还没有医嘱，请先在医生端完成开单"],
                 "notes": [],
@@ -179,7 +187,8 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
         tickets = patient["tickets"]
         patient_fasting_status = rx.fasting_status
         prescription_note = rx.note
-        fixed_prefix = [code for code in patient["fixed_prefix"] if code in codes]
+        fixed_prefix = [code for code in patient["fixed_prefix"]
+                        if code in codes and code not in rules_mod.IMAGING_CODES]
     else:
         fasting = bool(body.get("fasting", True))
         try:
@@ -192,12 +201,45 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
     if states is None:
         states = data_source.get_snapshot(now)
 
+    imaging_codes = list(dict.fromkeys(code for code in codes if code in rules_mod.IMAGING_CODES))
+    imaging = []
+    if imaging_codes:
+        catalog = rules_mod.build_catalog()
+        blocked = (prescriptions.ticket_blockers(rx, catalog, states, now=now) if rx else
+                   rules_mod.exam_blockers(imaging_codes, preparation, confirmed, catalog, now=now, fasting=fasting))
+        dependencies = [dep for dep in rules_mod.dependencies_for(codes, confirmed=confirmed)
+                        if dep.requires_prior_result]
+        bookings = patient.get("imaging_bookings", {}) if rx else {}
+        for code in imaging_codes:
+            exam = catalog[code]
+            ticket = tickets.get(code)
+            if ticket not in (None, ""):
+                try:
+                    ticket = int(ticket)
+                    if ticket <= 0:
+                        raise ValueError()
+                except (TypeError, ValueError) as exc:
+                    raise service.RequestError(f"「{exam.name}」的取号必须是正整数") from exc
+            else:
+                ticket = None
+            reasons = list(blocked.get(code, ()))
+            if ticket is None:
+                for dep in dependencies:
+                    if dep.after == code and not tickets.get(dep.before):
+                        reasons.append(f"请先为「{catalog[dep.before].name}」取号")
+            imaging.append({
+                "code": code, "name": exam.name, "department": exam.department,
+                "ticket": ticket, "modality": rules_mod.IMAGING_MODALITIES[code],
+                "appointment_queue": bookings.get(code),
+                "reasons": list(dict.fromkeys(reasons)),
+            })
+    codes = [code for code in codes if code not in rules_mod.IMAGING_CODES]
     plan = service.recommend(codes, now=now, states=states, fasting=fasting, tickets=tickets,
                              preparation=preparation, confirmed=confirmed, fixed_prefix=fixed_prefix,
                              patient_fasting_status=patient_fasting_status)
 
     comparison: Dict[str, Any] = {}
-    if plan.feasible:
+    if codes and plan.feasible:
         raw = service.compare_baselines(
             codes, medical_order=codes, now=now, states=states, fasting=fasting,
             tickets=tickets, preparation=preparation, confirmed=confirmed, plan=plan,
@@ -221,6 +263,7 @@ def build_recommend_payload(body: Dict[str, Any], *, now: datetime | None = None
         "total_idle": round(plan.total_idle, 1),
         "order": plan.recommended_order(),
         "fixed_prefix": fixed_prefix,
+        "imaging": imaging,
         "deferred": [{**item, "ticket": tickets.get(item["code"])} for item in plan.deferred],
         # 前 N 步是优先安排的已取号项目及其前置检查。
         "ticket_block_size": plan.block_split,
@@ -280,7 +323,8 @@ def build_tickets_payload(patient_id: str) -> Dict[str, Any]:
         exam = catalog.get(code)
         if exam is None:
             continue
-        st = states.get(exam.department)
+        modality = rules_mod.IMAGING_MODALITIES.get(code)
+        st = None if modality else states.get(exam.department)
         taken = taken_map.get(code)
         next_ticket = st.next_ticket if st else None
         # 现在取号大约多久后被叫到：号差 × 人均服务时长（与求解器同口径）
@@ -293,6 +337,9 @@ def build_tickets_payload(patient_id: str) -> Dict[str, Any]:
         requires = [before for before in prerequisites if before in plan_items]
         exams.append({
             "code": code,
+            "group": rules_mod.exam_group(code),
+            "modality": modality,
+            "appointment_queue": patient.get("imaging_bookings", {}).get(code),
             "name": exam.name,
             "department": exam.department,
             "service_minutes": exam.service_minutes,
@@ -355,6 +402,8 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "text/css; charset=utf-8"
         elif path.endswith(".js"):
             ctype = "application/javascript; charset=utf-8"
+        elif path.endswith(".png"):
+            ctype = "image/png"
         with open(path, "rb") as fh:
             self._send(200, fh.read(), ctype)
 
@@ -367,6 +416,27 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/queue/snapshot":
             self._send_json(*data_source.queue_dashboard_request("snapshot"))
+            return
+        if route == "/api/imaging-queues":
+            now = data_source.planning_now()
+            query = parse_qs(urlparse(self.path).query)
+            requested_date = query.get("date", [now.date().isoformat()])[0]
+            try:
+                day = date.fromisoformat(requested_date)
+            except ValueError:
+                self._send_json(400, {"error": "预约日期格式无效"})
+                return
+            queues = prescriptions.imaging_queue_snapshot(now, day=day)
+            if query.get("summary") == ["1"]:
+                for queue in queues:
+                    queue.pop("bookings")
+            self._send_json(200, {
+                "modalities": list(dict.fromkeys(rules_mod.IMAGING_MODALITIES.values())),
+                "snapshot_time": _iso(now),
+                "slot_hours": rules_mod.IMAGING_SLOT_HOURS,
+                "slot_starts": [f"{hour:02d}:00" for hour in rules_mod.IMAGING_SLOT_STARTS],
+                "queues": queues,
+            })
             return
 
         if route == "/api/catalog":
@@ -427,7 +497,6 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/api/patients":
             # 兼容接口：必须指定科室，避免无意中拿到全院数据
-            from urllib.parse import parse_qs
             code = (parse_qs(urlparse(self.path).query).get("department") or [""])[0]
             if not code:
                 self._send_json(400, {"error": "请指定 department 参数（科室编码）"})
@@ -436,7 +505,6 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if route == "/api/prescription":
-            from urllib.parse import parse_qs
             pid = (parse_qs(urlparse(self.path).query).get("patient_id") or [""])[0]
             rx = prescriptions.get_by_patient(pid) if pid else None
             if rx is None:
@@ -509,7 +577,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._send_json(200, prescriptions.take_tickets(
                     pid, items, mode=body.get("mode", "recommended"),
-                    prescription_id=body.get("prescription_id")))
+                    prescription_id=body.get("prescription_id"),
+                    group=body.get("group"), appointments=body.get("appointments"),
+                ))
             except KeyError:
                 self._send_json(404, {"error": f"未找到患者：{pid}"})
             except ValueError as exc:
@@ -543,7 +613,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 rx = prescriptions.issue(patient_id, items, doctor,
                                          dept_code=dept_code or None,
-                                         states=body.get("states"), confirmed=body.get("confirmed"))
+                                         states=body.get("states"), confirmed=body.get("confirmed"),
+                                         group=body.get("group"), appointments=body.get("appointments"))
             except PermissionError as exc:
                 self._send_json(403, {"error": str(exc)})
                 return

@@ -85,6 +85,7 @@ class Patient:
     # 已取到的号：检查编码 -> 号（挂号粒度是「每个检查项目一个号」）
     tickets: Dict[str, int] = field(default_factory=dict)
     fixed_prefix: List[str] = field(default_factory=list)  # 患者通过“自选顺序”已取号的项目
+    imaging_bookings: Dict[str, dict] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
