@@ -40,23 +40,18 @@ def _iso(moment: datetime) -> str:
 
 
 def build_departments_payload() -> Dict[str, Any]:
-    """挂号科室列表：患者端选科室、医生端做导航都用这一份。"""
-    states = data_source.get_snapshot(data_source.planning_now())
-    catalog = rules_mod.build_catalog(include_legacy=False)
+    """挂号科室列表：患者端选科室、医生端做导航都用这一份（仅两个临床科室）。"""
     out = []
     for cfg in rules_mod.DEPARTMENTS:
-        st = states.get(cfg["name"])
         out.append({
             "code": cfg["code"],
             "name": cfg["name"],
             "prefix": cfg["prefix"],
             "desc": cfg["desc"],
-            "exams": [exam.code for exam in catalog.values() if exam.department == cfg["name"]],
+            "doctor": cfg.get("doctor") or cfg["name"] + "医生",
+            "exams": list(cfg["exams"]),
             # 待诊人数按本科室的挂号记录算，不是检查队列
             "waiting": prescriptions.waiting_count(cfg["code"]),
-            # 检查队列现状，帮患者判断哪个科室现在不挤
-            "queue_length": st.queue_length if st else 0,
-            "wait_minutes": round(st.wait_minutes, 1) if st else 0.0,
         })
     return {"departments": out}
 
@@ -113,6 +108,18 @@ def build_catalog_payload() -> Dict[str, Any]:
         "recommendation_algorithm": "CP-SAT",
         "imaging_slot_hours": rules_mod.IMAGING_SLOT_HOURS,
         "imaging_slot_starts": [f"{hour:02d}:00" for hour in rules_mod.IMAGING_SLOT_STARTS],
+        "clinical_departments": [
+            {"code": c["code"], "name": c["name"], "prefix": c["prefix"],
+             "desc": c["desc"], "doctor": c.get("doctor") or c["name"] + "医生"}
+            for c in rules_mod.DEPARTMENTS
+        ],
+        "execution_departments": [
+            {"code": d["code"], "name": d["name"]} for d in rules_mod.EXECUTION_DEPARTMENTS
+        ],
+        # 临床科室 → 可开检查编码（按执行科室分组排列，仅用于下拉联动）
+        "clinical_catalog": {
+            c["code"]: list(c["exams"]) for c in rules_mod.DEPARTMENTS
+        },
         "legacy_exams": [
             {"code": exam.code, "name": exam.name, "department": exam.department,
              "service_minutes": exam.service_minutes, "requires_fasting": exam.requires_fasting,
@@ -626,6 +633,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/api/prescription/reset":
             prescriptions.reset()
+            data_source.reset_local_issued()
             self._send_json(200, {"ok": True})
             return
 

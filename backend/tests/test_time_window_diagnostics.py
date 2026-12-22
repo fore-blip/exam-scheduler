@@ -13,7 +13,7 @@ class TimeWindowDiagnosticsTests(TestCase):
     def setUp(self):
         self.states = {
             row["name"]: DepartmentState(row["name"], 0, 0, serving_no=100, service_minutes=5)
-            for row in rules.DEPARTMENTS
+            for row in rules.EXECUTION_DEPARTMENTS
         }
 
     def test_closed_windows_take_priority_over_simultaneous_calls(self):

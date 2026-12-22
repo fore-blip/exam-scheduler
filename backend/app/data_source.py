@@ -52,13 +52,16 @@ SNAPSHOT_TIME = datetime(2026, 10, 31, 9, 5)
 def planning_now() -> datetime:
     return datetime.now()
 
-# 本地兜底数据（远程可用时不会用到）
+# 本地兜底数据（远程可用时不会用到）：执行科室队列现状
 DEPARTMENT_SNAPSHOT: Dict[str, dict] = {
-    "检验科": {"queue_length": 18, "wait_minutes": 40},
-    "心电科": {"queue_length": 6, "wait_minutes": 15},
-    "超声科": {"queue_length": 25, "wait_minutes": 75},
-    "放射科": {"queue_length": 9, "wait_minutes": 25},
-    "呼吸科": {"queue_length": 4, "wait_minutes": 12},
+    "检验科": {"queue_length": 18, "wait_minutes": 40, "serving_no": 20, "service_minutes": 2, "next_ticket": 39},
+    "心电科": {"queue_length": 6, "wait_minutes": 15, "serving_no": 5, "service_minutes": 3, "next_ticket": 12},
+    "脑电图室": {"queue_length": 3, "wait_minutes": 12, "serving_no": 8, "service_minutes": 5, "next_ticket": 12},
+    "超声科": {"queue_length": 12, "wait_minutes": 40, "serving_no": 30, "service_minutes": 4, "next_ticket": 43},
+    "放射科": {"queue_length": 9, "wait_minutes": 25, "serving_no": 10, "service_minutes": 3, "next_ticket": 20},
+    "呼吸科": {"queue_length": 4, "wait_minutes": 12, "serving_no": 3, "service_minutes": 4, "next_ticket": 8},
+    "内镜中心": {"queue_length": 2, "wait_minutes": 15, "serving_no": 6, "service_minutes": 8, "next_ticket": 9},
+    "眼科": {"queue_length": 5, "wait_minutes": 18, "serving_no": 12, "service_minutes": 3, "next_ticket": 18},
 }
 
 # 患者申请：一次问诊后同时开立的多项检查
@@ -73,6 +76,8 @@ PATIENT_REQUEST: dict = {
 # 运行时状态
 # ===========================================================================
 _cache: Dict[str, Any] = {"states": None, "at": 0.0}
+# 本地模式下按科室累计已发出的号，保证连续取号不会重号
+_local_issued: Dict[str, int] = {}
 _status: Dict[str, Any] = {
     "ok": True,
     "source": "remote",
@@ -96,6 +101,7 @@ def configure(enabled: Optional[bool] = None, base_url: Optional[str] = None,
         CACHE_TTL = max(0.0, float(cache_ttl))
     _cache["states"] = None
     _cache["at"] = 0.0
+    _local_issued.clear()
 
 
 # ===========================================================================
@@ -176,6 +182,7 @@ def _local_states(now: datetime) -> Dict[str, DepartmentState]:
             updated_at=now,
             serving_no=item.get("serving_no"),
             service_minutes=item.get("service_minutes"),
+            next_ticket=item.get("next_ticket"),
         )
         for dept, item in DEPARTMENT_SNAPSHOT.items()
     }
@@ -224,6 +231,11 @@ def get_snapshot(now: Optional[datetime] = None) -> Dict[str, DepartmentState]:
         return _local_states(now)
 
 
+def reset_local_issued() -> None:
+    """演示重置时清空本地取号计数。"""
+    _local_issued.clear()
+
+
 def last_status() -> Dict[str, Any]:
     """最近一次取数的健康状态，供前端显示"数据新鲜度"。"""
     return dict(_status)
@@ -267,13 +279,18 @@ def take_ticket(department: str, *, now: Optional[datetime] = None) -> Dict[str,
     st = get_snapshot(now).get(department)
     if st is None:
         return {"ok": False, "error": f"取号失败：{fallback_error}"}
+    issued = _local_issued.get(department, 0)
+    base = st.next_ticket if st.next_ticket is not None else int(st.queue_length) + 1
+    ticket = int(base) + issued
+    _local_issued[department] = issued + 1
+    per = float(st.service_minutes or 0.0)
     return {
         "ok": True,
         "department": department,
-        "ticket": int(st.queue_length) + 1,
+        "ticket": ticket,
         "serving_no": st.serving_no,
-        "ahead": int(st.queue_length),
-        "wait_minutes": float(st.wait_minutes),
+        "ahead": int(st.queue_length) + issued,
+        "wait_minutes": float(st.wait_minutes) + issued * per,
         "source": "fallback",
         "error": fallback_error,
     }

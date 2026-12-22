@@ -15,7 +15,7 @@ class FixedPrefixTests(TestCase):
         self.addCleanup(prescriptions.reset)
         self.queues = {dept["name"]: DepartmentState(dept["name"], 0, 0, serving_no=20,
                                                      service_minutes=5, next_ticket=21)
-                       for dept in rules.DEPARTMENTS}
+                       for dept in rules.EXECUTION_DEPARTMENTS}
         for name, result in [("planning_now", datetime(2026, 11, 30, 9)),
                              ("get_snapshot", self.queues), ("take_ticket", {"ok": True, "ticket": 21})]:
             mock = patch.object(data_source, name, return_value=result)
@@ -86,13 +86,14 @@ class FixedPrefixTests(TestCase):
         self.assertIn("时间窗", plan.conflicts[0])
 
     def test_withdrawn_fasting_pauses_only_affected_prefix_then_restores_it(self):
-        rx = prescriptions.issue("P001", ["EX15", "EX17", "EX30"])
+        rx = prescriptions.issue("P001", ["EX15", "EX17", "EX30"], states={"S01": True})
         prescriptions.set_patient_fasting("P001", rx.prescription_id, True)
         prescriptions.take_tickets("P001", ["EX15"], mode="custom")
         prescriptions.set_patient_fasting("P001", rx.prescription_id, None)
         custom = prescriptions.take_tickets("P001", ["EX30"], mode="custom")
         self.assertEqual(custom["fixed_prefix"], ["EX15", "EX30"])
         options = dict(now=self.planning_now.return_value, states=self.queues,
+                       preparation=rx.states,
                        fixed_prefix=custom["fixed_prefix"], tickets=custom["tickets"])
         paused = service.recommend(rx.items, patient_fasting_status=rx.fasting_status, **options)
         self.assertEqual(paused.order(), ["EX30", "EX17"])
@@ -113,7 +114,7 @@ class FixedPrefixTests(TestCase):
     def test_new_prescription_can_add_a_prerequisite_to_a_pinned_item(self):
         prescriptions.issue("P001", ["EX18", "EX17"], states={"S02": True})
         old = prescriptions.take_tickets("P001", ["EX18"], mode="custom")
-        rx = prescriptions.issue("P001", ["EX15", "EX18", "EX17"], states={"S02": True})
+        rx = prescriptions.issue("P001", ["EX15", "EX18", "EX17"], states={"S01": True, "S02": True})
         self.assertIn("肝胆超声", rx.note)
         self.assertIn("膀胱超声", rx.note)
         self.assertEqual(prescriptions.get_patient("P001")["fixed_prefix"], [])

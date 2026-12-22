@@ -42,12 +42,12 @@ def _booking_write(action):
             return action(*args, **kwargs)
     return run
 
-# 预置患者：每个科室一位，呼吸科留空（用来演示「本科室暂无患者」）
+# 预置患者：两个临床科室各两位（儿童内科 / 儿童外科）
 _SEEDS = [
-    ("P001", "张伟", 46, "男", "lab", "体检发现血脂异常，要求复查"),
-    ("P002", "李敏", 32, "女", "ecg", "心悸、胸闷三天，活动后加重"),
-    ("P003", "王强", 58, "男", "us", "上腹隐痛两周，餐后明显"),
-    ("P004", "赵芳", 41, "女", "rad", "咳嗽两周，需排除肺部感染"),
+    ("P001", "张小雨", 6, "女", "peds_med", "发热、咳嗽 3 天"),
+    ("P002", "李一诺", 3, "男", "peds_med", "反复喘息 1 周"),
+    ("P003", "王梓涵", 8, "男", "peds_surg", "右下腹痛 1 天"),
+    ("P004", "赵欣怡", 5, "女", "peds_surg", "跌倒后左肘肿痛 2 小时"),
 ]
 
 
@@ -105,7 +105,7 @@ def register(name: str, age: int, gender: str, dept_code: str,
     """患者挂号：选定科室后进入该科室的待诊队列，只有该科室医生能看到。"""
     cfg = rules.dept_of_code(dept_code)
     if cfg is None:
-        raise ValueError(f"未知科室：{dept_code!r}")
+        raise ValueError(f"未知科室：{dept_code!r}（请选择儿童内科或儿童外科）")
 
     name = (name or "").strip()
     if not name:
@@ -220,6 +220,17 @@ def issue(patient_id: str, items: List[str], doctor: str = "门诊医生",
     unknown = [code for code in cleaned if code not in catalog]
     if unknown:
         raise ValueError("未知检查项目：" + "、".join(unknown))
+    if dept_code:
+        cfg = rules.dept_of_code(dept_code)
+        if cfg is None:
+            raise ValueError(f"未知临床科室：{dept_code!r}")
+        allowed = set(cfg["exams"])
+        outside = [
+            f"「{catalog[code].name}」" for code in cleaned
+            if rules.LEGACY_TO_PEDIATRIC.get(code, code) not in allowed
+        ]
+        if outside:
+            raise ValueError("、".join(dict.fromkeys(outside)) + f"不在「{cfg['name']}」可开检查范围内")
     states, confirmed = rules.normalize_checks(states, confirmed)
     if group is not None:
         if group not in ("routine", "imaging") or any(rules.exam_group(code) != group for code in cleaned):

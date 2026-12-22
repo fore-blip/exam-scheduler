@@ -12,19 +12,19 @@ class PrescriptionPrerequisiteTests(TestCase):
         self.addCleanup(prescriptions.reset)
 
     def test_issue_rejects_missing_ecg_and_keeps_existing_prescription(self):
-        valid = prescriptions.issue("P001", ["EX01", "EX20", "EX30"], dept_code="lab")
+        valid = prescriptions.issue("P001", ["EX01", "EX20", "EX30"], dept_code="peds_med")
 
         with self.assertRaisesRegex(ValueError, "缺少前置检查.*心电图"):
-            prescriptions.issue("P001", ["EX01", "EX20"], dept_code="lab")
+            prescriptions.issue("P001", ["EX01", "EX20"], dept_code="peds_med")
 
         self.assertIs(prescriptions.get_by_patient("P001"), valid)
 
     def test_issue_accepts_legacy_ecg_and_an_absent_order_only_project(self):
-        rx = prescriptions.issue("P001", ["EX20", "ECG", "EX05"], dept_code="lab")
+        rx = prescriptions.issue("P001", ["EX20", "ECG", "EX05"], dept_code="peds_med")
         self.assertEqual(rx.items, ["EX20", "ECG", "EX05"])
 
     def test_stale_prescription_blocks_ticket_batch_before_calling_upstream(self):
-        rx = prescriptions.issue("P001", ["EX01", "EX30", "EX20"], dept_code="lab")
+        rx = prescriptions.issue("P001", ["EX01", "EX30", "EX20"], dept_code="peds_med")
         with patch.object(data_source, "take_ticket", return_value={"ok": True, "ticket": 7}) as upstream:
             prescriptions.take_tickets("P001", ["EX30"])
             rx.items.remove("EX30")  # 模拟升级前已有的缺项医嘱及残留号码。

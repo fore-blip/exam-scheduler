@@ -121,6 +121,7 @@ RULES_WITH_NEW_CODES = {"R001", "R005", "R006"}
 IMAGING_MODALITIES = {
     "CXR": "X 光", "EX24": "X 光", "EX25": "CT", "EX26": "CT",
     "EX27": "核磁共振", "EX28": "核磁共振", "EX29": "核磁共振",
+    "EX41": "X 光", "EX42": "X 光", "EX43": "X 光",
 }
 IMAGING_CODES = frozenset(IMAGING_MODALITIES)
 IMAGING_SLOT_HOURS = 2
@@ -207,43 +208,98 @@ REMIND_BUFFER = 1.25       # 判断「来不来得及取号」时用更保守的
 REMIND_MIN_WAIT = 8.0      # 等待不足这个分钟数就不值得跑一趟取号
 
 # ----------------------------------------------------------------------
-# 挂号科室（患者选这个，医生按这个分页面）
+# 挂号 / 医生端科室（临床科室）
 #
-# 本演示采用「单层」结构：患者直接挂到检查科室，该科室医生开单。
-# code 用于 URL（/doctor/lab），name 用于界面展示，prefix 用于生成就诊号。
-# exams 是该科室自己能开的项目；医生页会把这些项目排在前面并标注「本科室」，
-# 但仍可开具其他科室的项目（原需求：医生可开 CT、胃镜、心电图等）。
+# 患者挂号与医生端入口只保留两个临床科室；每个临床科室维护一份
+# 「可开检查目录」（exams 为检查编码列表），按执行科室分组排列。
+# 检验科、放射科等执行科室只负责做检查和叫号，不挂号、也不出现在医生端入口。
 # ----------------------------------------------------------------------
-DEPARTMENTS = [
-    {"code": "lab",  "name": "检验科", "prefix": "J",
-     "desc": "血常规、肝功能、炎症指标、尿常规",
-     "exams": ["CBC", "BIO", "CRP", "MP_AB", "URINE"]},
-    {"code": "ecg",  "name": "心电科", "prefix": "X",
-     "desc": "心电图",
-     "exams": ["ECG"]},
-    {"code": "us",   "name": "超声科", "prefix": "C",
-     "desc": "腹部B超、心脏彩超",
-     "exams": ["US_ABD", "ECHO"]},
-    {"code": "rad",  "name": "放射科", "prefix": "F",
-     "desc": "胸部X线等影像检查",
-     "exams": ["CXR"]},
-    {"code": "resp", "name": "呼吸科", "prefix": "H",
-     "desc": "肺功能",
-     "exams": ["PFT"]},
+CLINICAL_DEPARTMENTS = [
+    {
+        "code": "peds_med", "name": "儿童内科", "prefix": "儿内",
+        "desc": "儿童呼吸、消化、神经、内分泌及新生儿等内科疾病",
+        "doctor": "儿童内科医生",
+        "exams": [
+            # 检验科
+            "EX01", "EX02", "EX03", "EX04", "EX05", "EX06", "EX07", "EX08", "EX09",
+            "EX10", "EX11", "EX12", "EX13", "EX14",
+            "EX44", "EX45", "EX46", "EX47", "EX48", "EX49", "EX50", "EX51", "EX52",
+            "EX53", "EX54", "EX56", "EX57", "EX58", "EX59", "EX60", "EX61",
+            # 心电科
+            "EX30", "EX31",
+            # 脑电图室
+            "EX32", "EX33",
+            # 超声科
+            "EX15", "EX16", "EX17", "EX18", "EX19", "EX20", "EX21", "EX22", "EX62",
+            # 放射科
+            "EX24", "EX41",
+            # 呼吸科
+            "EX34", "EX35", "EX36",
+            # 内镜中心
+            "EX39", "EX40",
+            # 眼科
+            "EX38",
+        ],
+    },
+    {
+        "code": "peds_surg", "name": "儿童外科", "prefix": "儿外",
+        "desc": "儿童普外、骨科、泌尿及新生儿外科等外科疾病",
+        "doctor": "儿童外科医生",
+        "exams": [
+            # 检验科
+            "EX01", "EX02", "EX03", "EX04", "EX05", "EX10", "EX11", "EX12",
+            "EX49", "EX50", "EX54", "EX55", "EX56", "EX57",
+            # 心电科
+            "EX30",
+            # 超声科
+            "EX15", "EX16", "EX17", "EX18", "EX21", "EX22", "EX23", "EX62", "EX63",
+            # 放射科
+            "EX24", "EX41", "EX42", "EX43",
+            # 内镜中心
+            "EX39", "EX40",
+        ],
+    },
 ]
 
-DEPT_BY_CODE = {d["code"]: d for d in DEPARTMENTS}
-DEPT_BY_NAME = {d["name"]: d for d in DEPARTMENTS}
+# 兼容旧引用：DEPARTMENTS 即挂号 / 医生端科室
+DEPARTMENTS = CLINICAL_DEPARTMENTS
+DEPT_BY_CODE = {d["code"]: d for d in CLINICAL_DEPARTMENTS}
+DEPT_BY_NAME = {d["name"]: d for d in CLINICAL_DEPARTMENTS}
+
+# 执行科室：实际做检查、发号的科室，名称与队列快照的 key 一致
+EXECUTION_DEPARTMENTS = [
+    {"code": "lab", "name": "检验科", "prefix": "J"},
+    {"code": "ecg", "name": "心电科", "prefix": "X"},
+    {"code": "eeg", "name": "脑电图室", "prefix": "N"},
+    {"code": "us", "name": "超声科", "prefix": "C"},
+    {"code": "rad", "name": "放射科", "prefix": "F"},
+    {"code": "resp", "name": "呼吸科", "prefix": "H"},
+    {"code": "endo", "name": "内镜中心", "prefix": "G"},
+    {"code": "eye", "name": "眼科", "prefix": "Y"},
+]
+EXEC_DEPT_BY_NAME = {d["name"]: d for d in EXECUTION_DEPARTMENTS}
+
+# 旧版检查编码到新目录编码的对应关系（仅用于临床科室开单目录校验）
+LEGACY_TO_PEDIATRIC = {
+    "CBC": "EX01", "CRP": "EX02", "MP_AB": "EX44", "BIO": "EX03", "URINE": "EX12",
+    "ECG": "EX30", "ECHO": "EX20", "US_ABD": "EX16", "CXR": "EX24", "PFT": "EX34",
+}
 
 
 def dept_of_code(code: str):
-    """按 code 取科室配置，未知返回 None。"""
+    """按 code 取临床科室配置，未知返回 None。"""
     return DEPT_BY_CODE.get(str(code or "").strip())
 
 
 def dept_of_name(name: str):
-    """按中文名取科室配置，未知返回 None。"""
+    """按中文名取临床科室配置，未知返回 None。"""
     return DEPT_BY_NAME.get(str(name or "").strip())
+
+
+def clinical_exam_codes(dept_code: str) -> List[str]:
+    """某临床科室可开的检查编码（按执行科室分组排列）。"""
+    cfg = dept_of_code(dept_code)
+    return list(cfg["exams"]) if cfg else []
 
 
 # ---------------------------------------------------------------------------
@@ -343,9 +399,12 @@ def exam_blockers(codes, states, confirmed, catalog, *, now: datetime, fasting=T
     issues = window_blockers(codes, catalog, now=now)
     readiness = {**states, "S01": False} if not fasting else states
     if patient_fasting_status is not None:
-        # 已开医嘱的患者须亲自申报空腹，医生记录的明确否定仍然优先。
-        if readiness.get("S01") is False:
+        # 空腹项目需要医生与患者双重确认：医生先记录空腹条件已满足，患者再本人申报。
+        doctor_state = readiness.get("S01")
+        if doctor_state is False:
             reason = "医生已记录当前未满足空腹条件，请联系开单医生核实"
+        elif doctor_state is not True:
+            reason = "开单医生尚未确认空腹条件，请联系开单医生核实"
         elif patient_fasting_status == "confirmed":
             reason = None
         elif patient_fasting_status == "not_fasting":
@@ -514,10 +573,15 @@ def validate() -> List[str]:
     seen_ids: set[str] = set()
 
     for code, exam in catalog.items():
-        if not exam.name or exam.department not in DEPT_BY_NAME:
+        if not exam.name or exam.department not in EXEC_DEPT_BY_NAME:
             problems.append(f"检查项目 {code} 的名称或科室无效")
         if not exam.service_minutes or exam.service_minutes <= 0:
             problems.append(f"检查项目 {code} 的 service_minutes 必须为正")
+
+    for cfg in CLINICAL_DEPARTMENTS:
+        for code in cfg["exams"]:
+            if code not in catalog:
+                problems.append(f"临床科室「{cfg['name']}」引用了未定义的检查项目：{code}")
 
     edges: Dict[str, List[str]] = {code: [] for code in codes}
 

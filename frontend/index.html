@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#499fff">
 <title>门诊检查路线规划 · 交大一附院</title>
-<link rel="stylesheet" href="/style.css?v=20261222-sidebar">
+<link rel="stylesheet" href="/style.css?v=20261222-peds">
 </head>
 <body>
 
@@ -29,11 +29,11 @@
   <!-- ==================== 患者端 ==================== -->
   <section id="viewPatient" hidden>
 
-    <!-- 第一步：挂号选科室 -->
+    <!-- 第一步：挂号选科室（仅儿童内科、儿童外科） -->
     <section id="regPanel" hidden>
       <div class="panel-head">
         <h2>选择挂号科室</h2>
-        <span class="hint">挂号后，只有该科室的医生能看到你的信息并开具检查</span>
+        <span class="hint">儿童内科 / 儿童外科，挂号后由对应科室医生开具检查</span>
       </div>
 
       <div class="dept-grid" id="regDepts"></div>
@@ -50,7 +50,7 @@
             <option value="女">女</option>
           </select></label>
         <label class="field wide"><span>主诉</span>
-          <input id="regChief" type="text" maxlength="40" placeholder="如 胸闷、心悸三天" autocomplete="off"></label>
+          <input id="regChief" type="text" maxlength="40" placeholder="如 发热、咳嗽三天" autocomplete="off"></label>
         <div class="field submit">
           <button class="btn primary" id="regSubmit" disabled>确认挂号</button>
         </div>
@@ -87,19 +87,11 @@
     </section>
 
     <section class="panel result" id="result"></section>
-    <section class="panel" id="imagingPanel" hidden>
-      <div class="panel-head">
-        <h2>影像检查预约</h2>
-        <span class="spacer"></span>
-        <button type="button" class="btn primary" id="goImagingTickets">影像挂号</button>
-      </div>
-      <div class="tk-list" id="imagingRecommendations"></div>
-    </section>
 
-    <!-- 科室候检情况 -->
+    <!-- 执行科室候检情况 -->
     <section class="panel" id="deptPanel" hidden>
       <div class="panel-head">
-        <h2>科室候检情况</h2>
+        <h2>执行科室候检情况</h2>
         <span class="hint" id="deptHint">正在连接叫号系统…</span>
         <span class="spacer"></span>
         <span class="live" id="live" title="点击暂停 / 继续实时刷新"><i></i><span id="liveText">实时</span></span>
@@ -120,7 +112,7 @@
     <section class="panel">
       <div class="panel-head tk-header">
         <div>
-          <h2 id="tkTitle">需要挂号的检查</h2>
+          <h2 id="tkTitle">需要取号的检查</h2>
           <p class="tk-guide" id="tkGuide">左侧编号是推荐顺序。可按自己的顺序点选，受限项目会显示原因。</p>
         </div>
         <div class="tk-selection">
@@ -146,18 +138,18 @@
   <!-- ==================== 医生端 ==================== -->
   <section id="viewDoctor" hidden>
 
-    <!-- 科室选择 -->
+    <!-- 科室选择（仅儿童内科、儿童外科） -->
     <section class="panel" id="doctorHome" hidden>
       <div class="panel-head">
         <h2>选择科室</h2>
-        <span class="hint">每个科室是独立页面，只能看到本科室的患者</span>
+        <span class="hint">仅儿童内科、儿童外科两个临床科室；检验、影像等执行科室只接单发号</span>
         <span class="spacer"></span>
         <button class="btn" id="resetRx">重置演示</button>
       </div>
       <div class="dept-grid" id="doctorDepts"></div>
     </section>
 
-    <!-- 某个科室的工作台 -->
+    <!-- 某个临床科室的工作台 -->
     <section id="doctorDept" hidden>
       <nav class="crumb">
         <a href="/doctor">← 全部科室</a>
@@ -166,34 +158,40 @@
         <span class="hint" id="crumbHint"></span>
       </nav>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2 id="patientsTitle">待诊患者</h2>
-          <span class="hint">仅显示本科室挂号患者</span>
-        </div>
-        <div class="patient-list" id="patients"></div>
-      </section>
+      <div class="doctor-layout">
+        <aside class="panel patient-side" aria-label="患者列表">
+          <div class="panel-head">
+            <h2>患者列表</h2>
+          </div>
+          <div class="patient-tabs" role="tablist" aria-label="患者分组">
+            <button type="button" class="ptab" data-tab="waiting" role="tab" aria-selected="true">待诊 <span class="cnt" id="waitingCount">0</span></button>
+            <button type="button" class="ptab" data-tab="issued" role="tab" aria-selected="false">已开单 <span class="cnt" id="issuedCount">0</span></button>
+          </div>
+          <div class="patient-list" id="patients"></div>
+        </aside>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2>常规检查</h2>
-          <span class="hint" id="pickHint">先在上方选择一位患者</span>
-          <span class="spacer"></span>
-          <span class="hint" id="pickCount">已选 0 项</span>
+        <div class="doctor-main">
+          <!-- 顶部：患者个人信息 -->
+          <section class="panel patient-info-card" id="patientInfo" aria-live="polite">
+            <div class="empty"><b>请从左侧选择一位患者</b><p>选择后这里显示患者个人信息，下方可为其开具检查。</p></div>
+          </section>
+
+          <!-- 下方：开具检查 -->
+          <section class="panel" id="orderPanel">
+            <div class="panel-head">
+              <h2>开具检查</h2>
+              <span class="hint" id="orderHint">每行先选执行科室，再选检查项目；需要预约的项目再选预约时段</span>
+            </div>
+            <div class="order-rows" id="orderRows"></div>
+            <button type="button" class="btn order-add" id="addOrderRow">＋ 新增检查项目</button>
+            <div id="examChecks" class="exam-checks" hidden></div>
+            <div class="order-footer">
+              <span class="hint" id="orderSummary"></span>
+              <button type="button" class="btn primary" id="issueOrder" disabled>开单</button>
+            </div>
+          </section>
         </div>
-        <div class="exam-grid" id="examPick"></div>
-        <div class="exam-group">
-          <div class="panel-head"><h2>影像检查</h2></div>
-          <div class="exam-grid" id="imagingPick"></div>
-          <div id="doctorBookings" hidden></div>
-        </div>
-        <div id="examChecks" class="exam-checks" hidden></div>
-        <p class="tk-hint" id="examServiceHint" role="status" hidden></p>
-        <div class="actions">
-          <button class="btn primary" id="issue" disabled>开具常规检查单</button>
-          <button class="btn" id="issueImaging" disabled>开具影像检查单</button>
-        </div>
-      </section>
+      </div>
     </section>
   </section>
 
@@ -222,35 +220,20 @@
   </section>
 </main>
 
-<div class="build" id="buildTag">build 20261215-workflow</div>
+<div class="build" id="buildTag">build 20261222-peds</div>
 
 <div class="toast" id="toast"></div>
 
 <!-- 取号顺序确认弹窗 -->
 <dialog class="modal-card" id="orderModal" aria-labelledby="orderModalTitle">
-    <h3 id="orderModalTitle">按您选择的顺序取号？</h3>
-    <p id="orderModalText"></p>
-    <div class="modal-actions">
-      <button class="btn" id="orderCancel" autofocus>重新选择</button>
-      <button class="btn primary" id="orderConfirm">按所选顺序取号</button>
-    </div>
-</dialog>
-
-<dialog class="rx-review" id="rxReview" aria-labelledby="rxReviewTitle">
-  <h3 id="rxReviewTitle">核对检查单</h3>
-  <p id="rxReviewPatient"></p>
-  <h4 id="rxReviewCount"></h4>
-  <ul class="review-items" id="rxReviewItems"></ul>
-  <section id="rxReviewPrep" hidden>
-    <h4>检查准备与前置确认</h4>
-    <ul id="rxReviewChecks"></ul>
-  </section>
-  <p id="rxReviewError" role="alert" hidden></p>
+  <h3 id="orderModalTitle">按您选择的顺序取号？</h3>
+  <p id="orderModalText"></p>
   <div class="modal-actions">
-    <button class="btn" id="rxReviewCancel" autofocus>返回修改</button>
-        <button class="btn primary" id="rxReviewConfirm">确认开单</button>
+    <button class="btn" id="orderCancel" autofocus>重新选择</button>
+    <button class="btn primary" id="orderConfirm">按所选顺序取号</button>
   </div>
 </dialog>
-<script src="/app.js?v=20261215-workflow"></script>
+
+<script src="/app.js?v=20261222-peds"></script>
 </body>
 </html>

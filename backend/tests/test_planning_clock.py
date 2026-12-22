@@ -13,7 +13,7 @@ class PlanningClockTests(TestCase):
     def setUp(self):
         self.queues = {
             dept["name"]: DepartmentState(dept["name"], 1, 5, serving_no=20, service_minutes=5, next_ticket=21)
-            for dept in rules.DEPARTMENTS
+            for dept in rules.EXECUTION_DEPARTMENTS
         }
 
     def test_planning_clock_reads_local_time(self):
@@ -32,7 +32,7 @@ class PlanningClockTests(TestCase):
         for hour in (5, 23):
             with self.subTest(hour=hour):
                 prescriptions.reset()
-                rx = prescriptions.issue("P001", ["EX24", "EX34", "EX16", "EX30", "EX20"],
+                rx = prescriptions.issue("P001", ["EX24", "EX34", "EX16", "EX30", "EX20"], states={"S01": True},
                                          appointments={"EX24": "2099-11-01T10:00"})
                 now = datetime(2026, 11, 30, hour, 45)
                 with patch.object(data_source, "planning_now", return_value=now) as clock, \

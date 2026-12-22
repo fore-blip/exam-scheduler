@@ -64,7 +64,7 @@ class RecommendationIntegrationTests(TestCase):
         self.addCleanup(clock.stop)
         self.states = {department["name"]: DepartmentState(department["name"], 0, 0, serving_no=1,
                                                            service_minutes=3, next_ticket=2)
-                       for department in rules.DEPARTMENTS}
+                       for department in rules.EXECUTION_DEPARTMENTS}
         snapshot = patch.object(data_source, "get_snapshot", return_value=self.states)
         snapshot.start()
         self.addCleanup(snapshot.stop)
@@ -72,16 +72,16 @@ class RecommendationIntegrationTests(TestCase):
     def test_catalog_and_new_rules_flow_through_prescription(self):
         catalog = build_catalog_payload()
         self.assertEqual({exam["code"] for exam in catalog["exams"]},
-                         {f"EX{i:02d}" for i in range(1, 41)})
+                         {f"EX{i:02d}" for i in range(1, 64)})
         self.assertEqual(catalog["recommendation_algorithm"], "CP-SAT")
         items = ["EX05", "EX18", "EX06", "EX01"]
         patient_id = "P001"
-        prescriptions.issue(patient_id, items, dept_code="lab")
+        prescriptions.issue(patient_id, items, dept_code="peds_med")
         blocked = build_recommend_payload({"patient_id": patient_id})
         self.assertEqual(blocked["status"], "PREPARATION_REQUIRED")
         self.assertIn("膀胱充盈", " ".join(blocked["conflicts"]))
 
-        rx = prescriptions.issue(patient_id, items, dept_code="lab", states={"S01": True, "S02": True})
+        rx = prescriptions.issue(patient_id, items, dept_code="peds_med", states={"S01": True, "S02": True})
         prescriptions.set_patient_fasting(patient_id, rx.prescription_id, True)
         result = build_recommend_payload({"patient_id": patient_id})
         self.assertEqual(result["algorithm"], "CP-SAT")

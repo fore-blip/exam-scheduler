@@ -18,7 +18,7 @@ class TicketBlockerTests(TestCase):
         self.queues = {
             dept["name"]: DepartmentState(dept["name"], 0, 0, serving_no=20,
                                           service_minutes=5, next_ticket=21)
-            for dept in rules.DEPARTMENTS
+            for dept in rules.EXECUTION_DEPARTMENTS
         }
         snapshot = patch.object(data_source, "get_snapshot", return_value=self.queues)
         snapshot.start()
@@ -61,7 +61,7 @@ class TicketBlockerTests(TestCase):
 
     @patch.object(rules, "ENFORCE_OPENING_HOURS", True)
     def test_batch_ticket_numbers_change_window_feasibility(self):
-        rx = prescriptions.issue("P001", ["EX17", "EX16"])
+        rx = prescriptions.issue("P001", ["EX17", "EX16"], states={"S01": True})
         prescriptions.set_patient_fasting("P001", rx.prescription_id, True)
         # 下一号恰好赶上 11:30，而同一批的再下一号要 11:35 才能叫到。
         with patch.object(data_source, "planning_now", return_value=datetime(2026, 10, 31, 11, 25)):
@@ -225,12 +225,12 @@ class TicketBlockerTests(TestCase):
             prescriptions.take_tickets("P001", ["EX15"])
         with self.assertRaisesRegex(ValueError, "医嘱已变更"):
             prescriptions.set_patient_fasting("P002", rx.prescription_id, True)
-        current = prescriptions.issue("P001", ["EX15"])
+        current = prescriptions.issue("P001", ["EX15"], states={"S01": True})
         with self.assertRaisesRegex(ValueError, "医嘱已变更"):
             prescriptions.set_patient_fasting("P001", rx.prescription_id, True)
         with self.assertRaisesRegex(ValueError, "有效"):
             prescriptions.set_patient_fasting("P001", current.prescription_id, 1)
         self.assertIsNone(current.patient_fasting)
         prescriptions.set_patient_fasting("P001", current.prescription_id, True)
-        self.assertEqual(current.states, {})
+        self.assertEqual(current.states, {"S01": True})
         self.assertTrue(build_recommend_payload({"patient_id": "P001"})["feasible"])

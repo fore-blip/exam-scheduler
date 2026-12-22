@@ -82,9 +82,7 @@
   }
   #regPanel .dept-pick>div{width:100%}
   #regPanel .dd{flex:1}
-  @media(min-width:980px){
-    #regDepts{grid-template-columns:repeat(5,minmax(0,1fr))}
-  }
+  #regDepts,#doctorDepts{grid-template-columns:repeat(2,minmax(0,1fr))}
   #regPanel .dept-pick:hover{border-color:var(--accent-line)}
   #regPanel .dept-pick.on{background:var(--accent-soft);color:var(--accent)}
   #regPanel .dn{font-size:16px}
@@ -621,4 +619,111 @@
   .reorder-tag{
     font-size:11px;font-weight:500;padding:2px 8px;border-radius:6px;
     background:#EAF3FF;color:#246FDE;border:1px solid #C4DCFF;margin-left:8px;
+  }
+
+  /* ==================== 儿科检查目录：患者端补充 ==================== */
+  .rx-item{flex-wrap:wrap;row-gap:4px}
+  .rx-item .rx-appt{font-size:11px;color:#426C9E;background:#fff;border:1px solid #C4DCFF;border-radius:5px;padding:1px 6px}
+  .rx-item .tk-tag{margin-left:0}
+
+  /* ==================== 医生端：左侧患者列表 + 右侧开单 ==================== */
+  .doctor-layout{display:grid;grid-template-columns:264px minmax(0,1fr);gap:18px;align-items:start}
+  .patient-side{position:sticky;top:74px;padding:16px 14px;margin-bottom:0}
+  .patient-side .panel-head{margin-bottom:10px}
+  .patient-side .panel-head h2{font-size:15px}
+  .patient-tabs{display:flex;gap:4px;margin-bottom:12px;background:#EEF2F7;border-radius:10px;padding:4px}
+  .ptab{flex:1;padding:7px 4px;border-radius:8px;font-size:13px;color:var(--muted);text-align:center;transition:.15s;white-space:nowrap}
+  .ptab .cnt{font-size:11px;margin-left:2px;color:var(--faint)}
+  .ptab:hover{color:var(--accent)}
+  .ptab.on{background:#fff;color:var(--accent);font-weight:600;box-shadow:0 1px 3px rgba(22,32,44,.08)}
+  .ptab.on .cnt{color:var(--accent)}
+  .patient-side .patient-list{display:flex;flex-direction:column;gap:8px}
+  .patient-side .patient-card{padding:10px 12px}
+  .patient-side .patient-card .row1{flex-wrap:wrap;gap:4px 8px}
+  .patient-side .patient-card .st{margin-left:0}
+  .patient-side .empty{padding:22px 6px}
+  .patient-side .empty p{font-size:12px}
+  .doctor-main{min-width:0}
+
+  .patient-info-card{padding:18px 22px}
+  .patient-info-card .empty{padding:16px 0}
+  .pinfo-sub{font-size:12px;font-weight:400;color:var(--faint);margin-left:6px}
+  .info-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px 18px}
+  .info-item{min-width:0}
+  .info-item.wide{grid-column:1/-1}
+  .info-item span{display:block;font-size:11.5px;color:var(--faint);margin-bottom:2px}
+  .info-item b{font-size:14px;font-weight:600;word-break:break-all}
+  .info-rx{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .rx-chip{display:inline-flex;align-items:baseline;gap:5px;font-size:12px;padding:3px 9px;border-radius:6px;background:var(--accent-soft);color:#174F9C}
+  .rx-chip small{font-size:11px;color:#426C9E;font-weight:400}
+
+  .order-rows{display:flex;flex-direction:column;gap:12px}
+  .order-row{border:1.5px solid var(--line);border-radius:12px;padding:11px 14px 13px;background:#FBFCFD;transition:border-color .15s}
+  .order-row:focus-within{border-color:var(--accent-line);background:#fff}
+  .order-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+  .order-idx{font-size:12px;font-weight:600;color:#5A6B7F;background:#EEF2F7;padding:2px 8px;border-radius:6px}
+  .order-fields{display:grid;grid-template-columns:minmax(140px,1fr) minmax(170px,1.15fr) 38px;gap:10px;align-items:end}
+  .order-fields.with-slot{grid-template-columns:minmax(120px,1fr) minmax(150px,1.15fr) minmax(212px,1.25fr) 38px}
+  .order-fields .field{gap:5px}
+  .order-fields .field>label{font-size:12px;font-weight:500;color:var(--muted);display:block}
+
+  .combo{position:relative}
+  .order-fields .combo-input{
+    width:100%;font:inherit;font-size:13.5px;padding:8px 28px 8px 11px;border:1px solid #dbe1ea;
+    border-radius:9px;background:#fff;color:var(--text);height:40px;
+  }
+  .order-fields .combo-input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(49,133,255,.09)}
+  .order-fields .combo-input:disabled{background:#F3F5F8;color:#9AA6B5;cursor:not-allowed}
+  .combo-arrow{position:absolute;right:10px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--faint);font-size:11px}
+  .combo-list{
+    position:absolute;z-index:30;left:0;right:0;top:calc(100% + 4px);max-height:250px;overflow:auto;
+    background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 30px rgba(15,23,42,.14);padding:4px;
+  }
+  .combo-opt{display:flex;width:100%;justify-content:space-between;gap:10px;align-items:baseline;padding:8px 10px;border-radius:7px;text-align:left;font-size:13px;color:var(--text)}
+  .combo-opt:hover,.combo-opt.active{background:var(--accent-soft);color:#174F9C}
+  .combo-opt small{font-size:11px;color:var(--faint);white-space:nowrap;flex:none}
+  .combo-empty{padding:10px;font-size:12px;color:var(--faint);text-align:center}
+  .slot-inputs{display:flex;gap:6px}
+  .slot-inputs input,.slot-inputs select{
+    font:inherit;font-size:13px;padding:8px 6px;border:1px solid #dbe1ea;border-radius:9px;background:#fff;
+    color:var(--text);height:40px;min-width:0;
+  }
+  .slot-inputs input{flex:1 1 46%}
+  .slot-inputs select{flex:1 1 54%}
+  .slot-inputs input:disabled,.slot-inputs select:disabled{background:#F3F5F8;color:#8A96A5}
+  .slot-lock{margin-top:4px;color:#89531C}
+  .row-remove{
+    height:40px;width:38px;border:1px solid var(--line);border-radius:9px;background:#fff;
+    color:var(--muted);font-size:16px;line-height:1;
+  }
+  .row-remove:hover:not(:disabled){border-color:#f0b4b4;color:#c0392b;background:#fff7f7}
+  .row-remove:disabled{opacity:.45;cursor:not-allowed}
+  .order-add{margin-top:12px;font-size:13px;padding:8px 14px}
+  .order-add:disabled{opacity:.5;cursor:not-allowed}
+  .order-footer{display:flex;align-items:center;gap:12px;margin-top:16px;padding-top:16px;border-top:1px solid #F1F4F8}
+  .order-footer .hint{flex:1;min-width:0}
+  #examChecks{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+  #examChecks .exam-checks-note{grid-column:1/-1;margin:0 0 2px;color:#89531C}
+  #examChecks .field>span{font-size:13px}
+
+  /* 路线结果中的预约检查摘要 */
+  .imaging-list{margin-top:18px;padding-top:14px;border-top:1px solid #F1F4F8}
+  .imaging-list h3{font-size:14px;margin:0 0 8px}
+  .imaging-item{display:flex;flex-direction:column;gap:3px;padding:9px 0;border-top:1px solid #F6F8FA;font-size:13px}
+  .imaging-item:first-of-type{border-top:none}
+  .imaging-item .dept{font-size:11.5px;padding:1px 8px;border-radius:5px;background:#F1F4F8;color:#5A6B7F;margin-left:6px;font-weight:400}
+  .imaging-item .tk-tag{margin-left:6px}
+
+  @media(max-width:1080px){
+    .doctor-layout{grid-template-columns:1fr}
+    .patient-side{position:static}
+    .patient-side .patient-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+    .order-fields,.order-fields.with-slot{grid-template-columns:1fr 1fr}
+    .order-fields .slot-field{grid-column:1/-1}
+    .order-fields .row-remove{grid-column:1/-1;justify-self:end;width:auto;padding:0 14px;height:34px;font-size:13px}
+    .order-fields .row-remove::before{content:"删除该项"}
+  }
+  @media(max-width:560px){
+    .order-fields,.order-fields.with-slot{grid-template-columns:1fr}
+    #regDepts,#doctorDepts{grid-template-columns:1fr}
   }

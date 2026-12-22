@@ -11,7 +11,8 @@ from backend.app.models import DepartmentState
 class RecommendationAvailabilityTests(TestCase):
     def setUp(self):
         waits = {"检验科": (24, 53), "超声科": (31, 93), "放射科": (15, 42),
-                 "呼吸科": (11, 33), "心电科": (11, 28)}
+                 "呼吸科": (11, 33), "心电科": (11, 28),
+                 "脑电图室": (3, 12), "内镜中心": (2, 15), "眼科": (5, 18)}
         self.states = {dept: DepartmentState(dept, n, wait, serving_no=6, service_minutes=wait / n)
                        for dept, (n, wait) in waits.items()}
         self.now = datetime(2026, 11, 30, 9, 5)
