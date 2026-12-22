@@ -14,10 +14,12 @@
     --idle:#D8DDE5;
     --warn:#B45309;
     --radius:14px;
+    --sidenav-w:116px;
   }
   *{box-sizing:border-box}
   html,body{margin:0;padding:0}
   body{
+    padding-left:var(--sidenav-w);
     background:var(--bg);
     color:var(--text);
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
@@ -292,6 +294,20 @@
   .viewtabs a:hover{border-color:var(--accent)}
   .viewtabs a.on{background:var(--accent);border-color:var(--accent);color:white;font-weight:600}
 
+  /* 左侧固定导航栏：三项系统入口改为纵向一列 */
+  .sidenav{
+    position:fixed;inset:0 auto 0 0;z-index:40;
+    width:var(--sidenav-w);padding:18px 12px;
+    background:#fff;border-right:1px solid var(--line);
+    display:flex;flex-direction:column;
+  }
+  .sidenav .viewtabs{flex-direction:column;gap:8px;width:100%}
+  .sidenav .viewtabs a{
+    display:block;width:100%;padding:11px 6px;
+    font-size:14px;line-height:1.35;
+  }
+  .sidenav .viewtabs a:focus-visible{outline-offset:2px}
+
   .queue-dashboard{display:block;width:100%;height:460px;border:0}
   .imaging-queue-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:12px}
   .imaging-queue-group{padding:12px;border:1px solid var(--line);border-radius:10px}
@@ -304,6 +320,9 @@
   .imaging-queue-period h3 span{margin-left:8px;font-weight:400}
 
   @media(max-width:700px){
+    :root{--sidenav-w:88px}
+    .sidenav{padding:14px 8px}
+    .sidenav .viewtabs a{padding:10px 2px;font-size:12.5px}
     .page-title{font-size:18px;line-height:46px}
     .topbar-inner{flex-direction:column;gap:10px;padding:10px 14px}
     .brand{width:260px}
