@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#499fff">
 <title>门诊检查路线规划 · 交大一附院</title>
-<link rel="stylesheet" href="/style.css?v=20261222-peds">
+<link rel="stylesheet" href="/style.css?v=20261230-checks">
 </head>
 <body>
 
@@ -151,6 +151,11 @@
 
     <!-- 某个临床科室的工作台 -->
     <section id="doctorDept" hidden>
+      <div id="patientAlert" role="alert" hidden>
+        <button type="button" aria-label="关闭患者提醒" id="dismissPatientAlert">×</button>
+        <strong>尚未选择患者</strong>
+        <div>可先预选项目，选择患者后再确认状态并开单。</div>
+      </div>
       <nav class="crumb">
         <a href="/doctor">← 全部科室</a>
         <span id="crumbName"></span>
@@ -180,14 +185,28 @@
           <section class="panel" id="orderPanel">
             <div class="panel-head">
               <h2>开具检查</h2>
-              <span class="hint" id="orderHint">每行先选执行科室，再选检查项目；需要预约的项目再选预约时段</span>
             </div>
-            <div class="order-rows" id="orderRows"></div>
-            <button type="button" class="btn order-add" id="addOrderRow">＋ 新增检查项目</button>
+            <fieldset id="orderDesk" disabled>
+              <section>
+                <h3>执行科室</h3>
+                <div id="examTree"></div>
+              </section>
+              <section>
+                <h3>检查项目</h3>
+                <input type="search" id="examSearch" aria-label="搜索全部检查项目" placeholder="搜索全部项目名称或编码">
+                <div id="examGrid"></div>
+              </section>
+              <section>
+                <h3 id="selectedTitle">已选项目（0）</h3>
+                <div id="selectedExams"></div>
+                <div id="orderBookings"></div>
+              </section>
+            </fieldset>
             <div id="examChecks" class="exam-checks" hidden></div>
             <div class="order-footer">
-              <span class="hint" id="orderSummary"></span>
-              <button type="button" class="btn primary" id="issueOrder" disabled>开单</button>
+              <span class="hint" id="orderSummary" role="status"></span>
+              <button type="button" class="btn" id="clearOrder" disabled>清空</button>
+              <button type="button" class="btn primary" id="issueOrder" disabled>确认开单</button>
             </div>
           </section>
         </div>
@@ -220,7 +239,7 @@
   </section>
 </main>
 
-<div class="build" id="buildTag">build 20261222-peds</div>
+<div class="build" id="buildTag">build 20261230-orders</div>
 
 <div class="toast" id="toast"></div>
 
@@ -234,6 +253,18 @@
   </div>
 </dialog>
 
-<script src="/app.js?v=20261222-peds"></script>
+<dialog class="modal-card" id="conditionDialog" aria-labelledby="conditionTitle">
+  <form id="conditionForm">
+    <h3 id="conditionTitle">确认患者状态</h3>
+    <p id="conditionContext"></p>
+    <div id="conditionFields"></div>
+    <p class="hint" id="conditionNote"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="conditionCancel">取消选择</button>
+      <button class="btn primary" type="submit">确认状态</button>
+    </div>
+  </form>
+</dialog>
+<script src="/app.js?v=20261230-checks"></script>
 </body>
 </html>

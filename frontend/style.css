@@ -647,59 +647,76 @@
 
   .patient-info-card{padding:18px 22px}
   .patient-info-card .empty{padding:16px 0}
-  .pinfo-sub{font-size:12px;font-weight:400;color:var(--faint);margin-left:6px}
-  .info-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px 18px}
-  .info-item{min-width:0}
-  .info-item.wide{grid-column:1/-1}
-  .info-item span{display:block;font-size:11.5px;color:var(--faint);margin-bottom:2px}
-  .info-item b{font-size:14px;font-weight:600;word-break:break-all}
   .info-rx{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
   .rx-chip{display:inline-flex;align-items:baseline;gap:5px;font-size:12px;padding:3px 9px;border-radius:6px;background:var(--accent-soft);color:#174F9C}
   .rx-chip small{font-size:11px;color:#426C9E;font-weight:400}
 
-  .order-rows{display:flex;flex-direction:column;gap:12px}
-  .order-row{border:1.5px solid var(--line);border-radius:12px;padding:11px 14px 13px;background:#FBFCFD;transition:border-color .15s}
-  .order-row:focus-within{border-color:var(--accent-line);background:#fff}
-  .order-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
-  .order-idx{font-size:12px;font-weight:600;color:#5A6B7F;background:#EEF2F7;padding:2px 8px;border-radius:6px}
-  .order-fields{display:grid;grid-template-columns:minmax(140px,1fr) minmax(170px,1.15fr) 38px;gap:10px;align-items:end}
-  .order-fields.with-slot{grid-template-columns:minmax(120px,1fr) minmax(150px,1.15fr) minmax(212px,1.25fr) 38px}
-  .order-fields .field{gap:5px}
-  .order-fields .field>label{font-size:12px;font-weight:500;color:var(--muted);display:block}
-
-  .combo{position:relative}
-  .order-fields .combo-input{
-    width:100%;font:inherit;font-size:13.5px;padding:8px 28px 8px 11px;border:1px solid #dbe1ea;
-    border-radius:9px;background:#fff;color:var(--text);height:40px;
+  /* 医生工作台 */
+  #patientAlert{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:60;
+    width:min(390px,calc(100% - 32px));padding:14px 18px;background:#fff4f3;
+    border:1px solid #ef9999;border-left:5px solid #c62828;border-radius:8px;
+    color:#991b1b;box-shadow:0 6px 24px #54151524;font-size:13px}
+  #patientAlert strong{font-size:16px;display:block;margin-bottom:3px}
+  #dismissPatientAlert{float:right;font-size:22px;line-height:1}
+  #conditionDialog h3::before{background:var(--accent)}
+  #conditionFields fieldset{border:1px solid var(--line);border-radius:6px;margin:12px 0;padding:10px 14px}
+  #conditionFields legend{font-weight:600}
+  #conditionFields label{display:inline-flex;align-items:center;gap:5px;margin:10px 20px 0 0;cursor:pointer}
+  #conditionFields input{margin:0;accent-color:var(--accent)}
+  body:has(#doctorDept:not([hidden])) :is(main,.topbar-inner){max-width:1560px}
+  .visit-line{display:flex;align-items:center;gap:8px 20px;flex-wrap:wrap;overflow-wrap:anywhere}
+  .visit-line strong{font-size:18px}
+  .visit-line span:last-child{border-left:1px solid var(--line);padding-left:16px}
+  #patientInfo{padding:13px 20px;margin-bottom:14px}
+  #orderPanel{padding:16px 20px;container-type:inline-size;--grid:#cfd8e3}
+  #orderPanel .panel-head{padding-bottom:10px;border-bottom:1px solid #aebac9;margin-bottom:14px}
+  #orderPanel .btn{border-radius:4px;min-width:86px}
+  #orderDesk,.rx-booking{min-width:0;margin:0;border:0;padding:0}
+  #orderDesk{display:grid;grid-template-columns:16% 45% 39%;font-size:14px;accent-color:var(--accent)}
+  #orderDesk section{min-width:0;padding-right:16px}
+  #orderDesk section+section{border-left:1px solid var(--grid);padding-left:16px}
+  #orderDesk section:last-child{padding-right:0}
+  #orderDesk h3{font-size:16px;margin-bottom:10px}
+  #examTree,#examGrid,#selectedExams,#orderBookings{overflow:auto;max-height:370px}
+  #examTree button{width:100%;padding:9px 8px;display:flex;align-items:center;justify-content:space-between;border-left:3px solid transparent}
+  #examTree small,.order-group small{color:var(--muted);font-size:11px}
+  #examTree button[aria-pressed=true]{background:#e5f0ff;border-color:var(--accent);color:#145ab7;font-weight:600}
+  #orderDesk input:is([type=search],[type=date]){font:inherit;border:1px solid #b9c5d4;border-radius:3px;padding:5px 9px;color:inherit;min-width:0}
+  #examSearch{width:100%;margin-bottom:10px}
+  #orderDesk :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .order-group{border:1px solid var(--grid);border-bottom:0}
+  .order-group b,#selectedExams th{background:#eff3f7;font-weight:600}
+  .order-group b{display:block;padding:5px 10px;border-bottom:1px solid var(--grid);font-size:13px}
+  .order-group>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}
+  .order-group label{display:flex;align-items:center;gap:7px;padding:7px 9px;box-shadow:inset -1px -1px var(--line);cursor:pointer}
+  .order-group input{margin:0;flex:none;width:15px;height:15px}
+  .order-group small{display:block}
+  .order-group label:has(:checked),.order-group label:hover,#examTree button:hover,#selectedExams tr:hover{background:#f0f6ff}
+  #selectedExams{max-height:220px}
+  #selectedExams table{width:100%;border-collapse:collapse;font-size:13px}
+  #selectedExams :is(th,td){padding:6px 5px;text-align:center;border:1px solid var(--grid)}
+  #selectedExams th,#selectedExams button{white-space:nowrap}
+  #selectedExams button{color:var(--accent);font-size:13px}
+  #orderBookings:not(:empty){margin-top:18px;border-top:1px solid var(--grid);padding-top:12px}
+  .rx-booking{font-size:13px;padding-bottom:12px}
+  .rx-booking legend{font-weight:600;margin-bottom:6px}
+  .rx-booking>label,.rx-booking>div{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;margin-bottom:7px}
+  .rx-booking input[type=date]{flex:1}
+  .rx-booking input[type=radio]{vertical-align:middle;margin:0 4px 2px 0}
+  #orderSummary{color:var(--text);font-size:14px}
+  @container (max-width:820px){
+    #orderDesk{grid-template-columns: minmax(112px,24%) 1fr}
+    #orderDesk section:nth-child(2){padding-right:0}
+    #orderDesk section:last-child{grid-column:1/-1;border:0;padding:16px 0 0}
   }
-  .order-fields .combo-input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(49,133,255,.09)}
-  .order-fields .combo-input:disabled{background:#F3F5F8;color:#9AA6B5;cursor:not-allowed}
-  .combo-arrow{position:absolute;right:10px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--faint);font-size:11px}
-  .combo-list{
-    position:absolute;z-index:30;left:0;right:0;top:calc(100% + 4px);max-height:250px;overflow:auto;
-    background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 30px rgba(15,23,42,.14);padding:4px;
+  @container (max-width:490px){
+    #orderDesk{display:block}
+    #orderDesk section,#orderDesk section+section{border:0;padding:0 0 12px}
+    #examTree{display:flex}
+    #examTree button{white-space:nowrap;gap:4px}
+    .order-footer{flex-wrap:wrap}
+    #orderSummary{flex-basis:100%}
   }
-  .combo-opt{display:flex;width:100%;justify-content:space-between;gap:10px;align-items:baseline;padding:8px 10px;border-radius:7px;text-align:left;font-size:13px;color:var(--text)}
-  .combo-opt:hover,.combo-opt.active{background:var(--accent-soft);color:#174F9C}
-  .combo-opt small{font-size:11px;color:var(--faint);white-space:nowrap;flex:none}
-  .combo-empty{padding:10px;font-size:12px;color:var(--faint);text-align:center}
-  .slot-inputs{display:flex;gap:6px}
-  .slot-inputs input,.slot-inputs select{
-    font:inherit;font-size:13px;padding:8px 6px;border:1px solid #dbe1ea;border-radius:9px;background:#fff;
-    color:var(--text);height:40px;min-width:0;
-  }
-  .slot-inputs input{flex:1 1 46%}
-  .slot-inputs select{flex:1 1 54%}
-  .slot-inputs input:disabled,.slot-inputs select:disabled{background:#F3F5F8;color:#8A96A5}
-  .slot-lock{margin-top:4px;color:#89531C}
-  .row-remove{
-    height:40px;width:38px;border:1px solid var(--line);border-radius:9px;background:#fff;
-    color:var(--muted);font-size:16px;line-height:1;
-  }
-  .row-remove:hover:not(:disabled){border-color:#f0b4b4;color:#c0392b;background:#fff7f7}
-  .row-remove:disabled{opacity:.45;cursor:not-allowed}
-  .order-add{margin-top:12px;font-size:13px;padding:8px 14px}
-  .order-add:disabled{opacity:.5;cursor:not-allowed}
   .order-footer{display:flex;align-items:center;gap:12px;margin-top:16px;padding-top:16px;border-top:1px solid #F1F4F8}
   .order-footer .hint{flex:1;min-width:0}
   #examChecks{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
@@ -718,12 +735,7 @@
     .doctor-layout{grid-template-columns:1fr}
     .patient-side{position:static}
     .patient-side .patient-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
-    .order-fields,.order-fields.with-slot{grid-template-columns:1fr 1fr}
-    .order-fields .slot-field{grid-column:1/-1}
-    .order-fields .row-remove{grid-column:1/-1;justify-self:end;width:auto;padding:0 14px;height:34px;font-size:13px}
-    .order-fields .row-remove::before{content:"删除该项"}
   }
   @media(max-width:560px){
-    .order-fields,.order-fields.with-slot{grid-template-columns:1fr}
     #regDepts,#doctorDepts{grid-template-columns:1fr}
   }

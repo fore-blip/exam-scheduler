@@ -62,7 +62,6 @@ let rowSeq = 0;
 let preparation = {};                 // 准备条件：condition_id -> bool
 let confirmedChecks = new Set();      // 已确认的前置规则
 let issuingOrder = false;
-let suppressComboOpen = false;   // 选完科室后聚焦检查项目时不要立刻展开列表
 
 /* ==================== 工具 ==================== */
 
@@ -1038,11 +1037,8 @@ function defaultSlotDate() {
   return ymd(base);
 }
 
-function newRow() {
-  return { key: ++rowSeq, dept: "", code: "", date: defaultSlotDate(), slot: "", locked: false };
-}
-
 async function renderDoctor() {
+  $("conditionDialog").close();
   document.body.dataset.view = "doctor";
 
   if (!DEPTS.length) await loadDepartments();
@@ -1073,6 +1069,9 @@ async function renderDoctor() {
   document.title = cfg.name + " · 医生端";
 
   patientTab = "waiting";
+  $("patientAlert").hidden = false;
+  activeDept = clinicalDeptsInOrder()[0];
+  $("examSearch").value = "";
   currentPatient = null;
   patients = [];
   orderRows = [];
@@ -1082,7 +1081,6 @@ async function renderDoctor() {
   renderPatientList();
   renderPatientInfo();
   renderOrderRows();
-  renderExamChecks();
 
   await loadDeptPatients();
 }
@@ -1118,12 +1116,13 @@ async function loadDeptPatients(quiet) {
     }
   }
   if (currentPatient && !patients.some((p) => p.patient_id === currentPatient)) {
+    $("conditionDialog").close();
+    $("patientAlert").hidden = false;
     currentPatient = null;
     orderRows = [];
     preparation = {};
     confirmedChecks = new Set();
     renderOrderRows();
-    renderExamChecks();
   }
   renderPatientTabs();
   renderPatientList();
@@ -1178,7 +1177,7 @@ function renderPatientInfo() {
   const box = $("patientInfo");
   const p = patients.find((x) => x.patient_id === currentPatient);
   if (!p) {
-    box.innerHTML = '<div class="empty"><b>请从左侧选择一位患者</b><p>选择后这里显示患者个人信息，下方可为其开具检查。</p></div>';
+    box.innerHTML = '<span class="hint">请选择患者查看就诊信息。选择已开单患者时将载入原检查单。</span>';
     return;
   }
   const rxInfo = p.prescription;
@@ -1195,27 +1194,21 @@ function renderPatientInfo() {
     rxHtml = `<div class="info-rx"><span class="hint">已开单（${esc(rxInfo.created_at || "—")}）：</span>${chips}</div>`;
   }
   box.innerHTML = `
-    <div class="panel-head">
-      <h2>${esc(p.name)} <small class="pinfo-sub">${esc(p.department)}</small></h2>
-      <span class="pill ${p.status === "issued" ? "done" : ""}">${p.status === "issued" ? "已开单" : "待诊"}</span>
-      <span class="spacer"></span>
-      <span class="hint">就诊号 ${esc(p.visit_no || "—")}</span>
-    </div>
-    <div class="info-grid">
-      <div class="info-item"><span>姓名</span><b>${esc(p.name)}</b></div>
-      <div class="info-item"><span>性别 / 年龄</span><b>${esc(p.gender)} · ${p.age} 岁</b></div>
-      <div class="info-item"><span>挂号科室</span><b>${esc(p.department)}</b></div>
-      <div class="info-item"><span>就诊号</span><b>${esc(p.visit_no || "—")}</b></div>
-      <div class="info-item wide"><span>主诉</span><b>${esc(p.chief_complaint || "—")}</b></div>
+    <div class="visit-line">
+      <strong>${esc(p.name)}</strong><span>${esc(p.gender)}　${p.age} 岁</span>
+      <span>${esc(p.visit_no || "—")}</span><span>主诉：${esc(p.chief_complaint || "—")}</span>
     </div>
     ${rxHtml}`;
 }
 
 function selectPatient(pid) {
-  if (issuingOrder) return;
-  currentPatient = pid;
+  if (issuingOrder || currentPatient === pid) return;
   const p = patients.find((x) => x.patient_id === pid);
-  orderRows = [];
+  if (!p) return;
+  const keepDraft = !currentPatient && !p.prescription && p.status !== "issued";
+  $("patientAlert").hidden = true;
+  currentPatient = pid;
+  if (!keepDraft) orderRows = [];
   preparation = { ...(p?.prescription?.states || {}) };
   confirmedChecks = new Set(p?.prescription?.confirmed_prerequisites || []);
   for (const code of (p?.prescription?.items || [])) {
@@ -1231,257 +1224,179 @@ function selectPatient(pid) {
       locked: examGroup(code) === "imaging" && p?.tickets?.[code] != null,
     });
   }
-  if (!orderRows.length) orderRows.push(newRow());
+  if (!keepDraft) {
+    activeDept = orderRows[0]?.dept || clinicalDeptsInOrder()[0];
+    $("examSearch").value = "";
+  }
   renderPatientTabs();
   renderPatientList();
   renderPatientInfo();
   renderOrderRows();
-  renderExamChecks();
+  if (keepDraft) confirmConditions(orderRows.filter(row => neededConditionsFor([row.code]).size));
 }
 
-/* ---------- 可搜索下拉框 ---------- */
+/* ---------- 检查申请工作台 ---------- */
+let activeDept = "";
 
-function comboOptionsFor(row, field) {
-  if (field === "dept") {
-    return clinicalDeptsInOrder().map((name) => ({
-      value: name,
-      label: name,
-      sub: `${examsOfDept(name).length} 项`,
-    }));
-  }
-  if (!row.dept) return [];
-  return examsOfDept(row.dept).map((code) => {
-    const e = BY_CODE[code];
-    const tags = [];
-    if (e.service_minutes) tags.push(`${e.service_minutes} 分钟`);
-    if (e.requires_fasting) tags.push("需空腹");
-    if (examGroup(code) === "imaging") tags.push("需预约");
-    if (e.requires && e.requires.length) tags.push("有前置检查");
-    return { value: code, label: e.name, sub: tags.join(" · ") };
-  });
-}
-
-function setupCombo(container, cfg) {
-  const input = container.querySelector(".combo-input");
-  const list = container.querySelector(".combo-list");
-  input.value = cfg.selectedLabel || "";
-  input.placeholder = cfg.placeholder || "";
-  input.disabled = !!cfg.disabled;
-  container.classList.toggle("disabled", !!cfg.disabled);
-  let active = -1;
-  let visible = [];
-
-  const close = () => {
-    list.hidden = true;
-    input.setAttribute("aria-expanded", "false");
-  };
-  const choose = (value) => {
-    close();
-    cfg.onSelect(value);
-  };
-  const highlight = () => {
-    list.querySelectorAll(".combo-opt").forEach((btn, i) => btn.classList.toggle("active", i === active));
-    const el = list.querySelector(".combo-opt.active");
-    if (el) el.scrollIntoView({ block: "nearest" });
-  };
-  const open = (filter) => {
-    if (cfg.disabled) return;
-    const q = String(filter || "").trim().toLowerCase();
-    visible = cfg.options.filter((o) =>
-      !q || o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q) ||
-      String(o.sub || "").toLowerCase().includes(q));
-    active = visible.length ? 0 : -1;
-    list.innerHTML = visible.length
-      ? visible.map((o, i) => `<button type="button" class="combo-opt${i === 0 ? " active" : ""}" data-value="${esc(o.value)}">
-          <span>${esc(o.label)}</span>${o.sub ? `<small>${esc(o.sub)}</small>` : ""}
-        </button>`).join("")
-      : `<div class="combo-empty">${cfg.options.length ? "没有匹配的选项" : "暂无可选项"}</div>`;
-    list.hidden = false;
-    input.setAttribute("aria-expanded", "true");
-    list.querySelectorAll(".combo-opt").forEach((btn) => {
-      btn.onmousedown = (e) => { e.preventDefault(); choose(btn.dataset.value); };
-    });
-  };
-
-  input.onfocus = () => { if (!suppressComboOpen) open(""); };
-  input.onclick = () => { if (list.hidden) open(""); };
-  input.oninput = () => open(input.value);
-  input.onkeydown = (e) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      if (list.hidden) { open(""); return; }
-      if (!visible.length) return;
-      active = (active + (e.key === "ArrowDown" ? 1 : -1) + visible.length) % visible.length;
-      highlight();
-    } else if (e.key === "Enter") {
-      if (!list.hidden && active >= 0 && visible[active]) {
-        e.preventDefault();
-        choose(visible[active].value);
-      }
-    } else if (e.key === "Escape") {
-      input.value = cfg.selectedLabel || "";
-      close();
-      input.blur();
+function renderCatalog() {
+  const query = $("examSearch").value.trim().toLowerCase();
+  const depts = clinicalDeptsInOrder();
+  if (!depts.includes(activeDept)) activeDept = depts[0];
+  $("examTree").innerHTML = depts.map(dept =>
+    `<button type="button" data-dept="${esc(dept)}" aria-pressed="${!query && dept === activeDept}">
+      ${esc(dept)} <small>${examsOfDept(dept).length}</small></button>`).join("");
+  const groups = new Map();
+  for (const dept of depts) {
+    if (!query && dept !== activeDept) continue;
+    for (const code of examsOfDept(dept)) {
+      const exam = BY_CODE[code];
+      if (query && ![code, exam.name, dept].some(v => v.toLowerCase().includes(query))) continue;
+      const category = query ? dept : exam.modality || dept;
+      if (!groups.has(category)) groups.set(category, []);
+      groups.get(category).push(code);
     }
-  };
-  input.onblur = () => {
-    setTimeout(() => {
-      if (list.hidden) input.value = cfg.selectedLabel || "";
-    }, 140);
-    setTimeout(close, 120);
-  };
+  }
+  const selected = new Map(orderRows.map(row => [row.code, row]));
+  $("examGrid").innerHTML = [...groups].map(([group, codes]) =>
+    `<div class="order-group"><b>${esc(group)}</b><div>${codes.map(code => {
+      const e = BY_CODE[code];
+      const notes = [e.requires_fasting && "需空腹", examGroup(code) === "imaging" && "需预约",
+        e.requires?.length && "有前置检查"].filter(Boolean).join(" · ");
+      return `<label title="${esc(code)} · ${e.service_minutes} 分钟">
+        <input type="checkbox" value="${esc(code)}" ${selected.has(code) ? "checked" : ""} ${selected.get(code)?.locked ? "disabled" : ""}>
+        <span>${esc(e.name)}${notes ? `<small>${notes}</small>` : ""}</span></label>`;
+    }).join("")}</div></div>`).join("") || '<p class="hint">没有匹配的检查项目</p>';
 }
-
-/* ---------- 开单行 ---------- */
 
 function orderSelection() {
-  const codes = [];
+  const codes = orderRows.map(row => row.code);
   const problems = [];
-  for (let i = 0; i < orderRows.length; i += 1) {
-    const row = orderRows[i];
-    if (!row.dept && !row.code) continue;
-    if (!row.dept) { problems.push(`第 ${i + 1} 项请选择执行科室`); continue; }
-    if (!row.code) { problems.push(`第 ${i + 1} 项请选择检查项目`); continue; }
-    const exam = BY_CODE[row.code];
-    if (!exam) { problems.push(`第 ${i + 1} 项检查项目无效`); continue; }
-    if (codes.includes(row.code)) { problems.push(`「${exam.name}」重复选择，请合并为一项`); continue; }
-    if (examGroup(row.code) === "imaging" && !row.slot) {
-      problems.push(`请为「${exam.name}」选择预约时段`);
-      continue;
-    }
-    codes.push(row.code);
+  for (const row of orderRows) {
+    if (examGroup(row.code) !== "imaging") continue;
+    if (!row.date || (!row.locked && row.date < CATALOG.snapshot_time.slice(0, 10)) || !row.slot)
+      problems.push(`请为「${BY_CODE[row.code].name}」选择有效预约日期和时段`);
   }
   return { codes, problems };
 }
 
 function updateOrderButtons() {
-  const btn = $("issueOrder");
-  const summary = $("orderSummary");
   const { codes, problems } = orderSelection();
-  const ready = !!currentPatient && !issuingOrder && codes.length > 0 && !problems.length;
-  btn.disabled = !ready;
-  btn.textContent = issuingOrder ? "开单中…" : "开单";
-  if (!currentPatient) summary.textContent = "请先从左侧选择患者";
-  else if (problems.length) summary.textContent = problems[0];
-  else if (!codes.length) summary.textContent = "请添加至少一项检查";
-  else summary.textContent = `本次将开具 ${codes.length} 项检查`;
+  $("issueOrder").disabled = !currentPatient || issuingOrder || !codes.length || !!problems.length;
+  $("issueOrder").textContent = issuingOrder ? "开单中…" : "确认开单";
+  $("clearOrder").disabled = issuingOrder || !orderRows.some(row => !row.locked);
+  $("clearOrder").textContent = orderRows.some(row => row.locked) ? "清空未锁定项" : "清空";
+  $("orderSummary").textContent = !currentPatient ? `已预选 ${codes.length} 项，请选择待诊患者后开单` :
+    problems[0] || (codes.length ? `已选 ${codes.length} 项检查` : "请勾选检查项目");
+}
+
+function bookingForm(row) {
+  const disabled = row.locked ? "disabled" : "";
+  const times = CATALOG.imaging_slot_starts || [];
+  return `<fieldset class="rx-booking" data-key="${row.key}" ${disabled}>
+    <legend>${esc(BY_CODE[row.code].name)}${row.locked ? "（已取号，预约已锁定）" : ""}</legend>
+    <label>预约日期 <input type="date" min="${CATALOG.snapshot_time.slice(0, 10)}" value="${esc(row.date)}"></label>
+    <div>预约时段 ${times.map(time => `<label title="${time}–${imagingSlotEnd(time, CATALOG.imaging_slot_hours || 2)}">
+      <input type="radio" name="slot-${row.key}" value="${time}" ${row.slot === time ? "checked" : ""}>${time}</label>`).join("")}</div>
+  </fieldset>`;
 }
 
 function renderOrderRows() {
-  const box = $("orderRows");
-  if (!currentPatient) {
-    box.innerHTML = '<div class="empty"><b>请先选择患者</b><p>选择左侧患者后，即可在下方逐行选择执行科室与检查项目。</p></div>';
-    updateOrderButtons();
-    return;
-  }
-  const enabled = !issuingOrder;
-  const minDate = (CATALOG.snapshot_time || "").slice(0, 10);
-  box.innerHTML = orderRows.map((row, i) => {
-    const exam = row.code ? BY_CODE[row.code] : null;
-    const needsSlot = exam && examGroup(row.code) === "imaging";
-    const slots = (CATALOG.imaging_slot_starts || []).map((t) => {
-      const end = imagingSlotEnd(t, CATALOG.imaging_slot_hours || 2);
-      return `<option value="${esc(t)}"${row.slot === t ? " selected" : ""}>${esc(t)}–${esc(end)}</option>`;
-    }).join("");
-    return `<div class="order-row" data-key="${row.key}">
-      <div class="order-head">
-        <span class="order-idx">检查 ${i + 1}</span>
-        ${exam ? `<span class="hint">${esc(exam.department)} · ${esc(exam.name)}${exam.requires_fasting ? " · 需空腹" : ""}</span>` : ""}
-      </div>
-      <div class="order-fields${needsSlot ? " with-slot" : ""}">
-        <div class="field">
-          <label>执行科室</label>
-          <div class="combo" data-field="dept">
-            <input type="text" class="combo-input" autocomplete="off" role="combobox" aria-expanded="false" placeholder="点击选择或输入科室"${enabled ? "" : " disabled"}>
-            <span class="combo-arrow">▾</span>
-            <div class="combo-list" hidden></div>
-          </div>
-        </div>
-        <div class="field">
-          <label>检查项目</label>
-          <div class="combo" data-field="exam">
-            <input type="text" class="combo-input" autocomplete="off" role="combobox" aria-expanded="false"${row.dept && enabled ? "" : " disabled"}>
-            <span class="combo-arrow">▾</span>
-            <div class="combo-list" hidden></div>
-          </div>
-        </div>
-        ${needsSlot ? `<div class="field slot-field">
-          <label>预约时段</label>
-          <div class="slot-inputs">
-            <input type="date" class="slot-date" min="${esc(minDate)}" value="${esc(row.date || minDate)}"${row.locked || !enabled ? " disabled" : ""}>
-            <select class="slot-time"${row.locked || !enabled ? " disabled" : ""}>
-              <option value="">选择时段</option>${slots}
-            </select>
-          </div>
-          ${row.locked ? '<div class="hint slot-lock">已挂号，时段不可修改</div>' : ""}
-        </div>` : ""}
-        <button type="button" class="row-remove" title="删除该项"${enabled ? "" : " disabled"}>×</button>
-      </div>
-    </div>`;
-  }).join("");
+  $("orderDesk").disabled = issuingOrder;
+  renderCatalog();
+  renderSelection();
+}
 
-  [...box.querySelectorAll(".order-row")].forEach((el, i) => bindRow(el, orderRows[i], enabled));
+function renderSelection() {
+  $("selectedTitle").textContent = `已选项目（${orderRows.length}）`;
+  $("selectedExams").innerHTML = `<table><thead><tr><th>序号</th><th>检查项目</th><th>执行科室</th><th>操作</th></tr></thead>
+    <tbody>${orderRows.map((row, i) => `<tr><td>${i+1}</td><td>${esc(BY_CODE[row.code].name)}</td>
+      <td>${esc(row.dept)}</td><td>${row.locked ? "已锁定" : `<button type="button" data-remove="${row.key}">移除</button>`}</td></tr>`).join("") ||
+      '<tr><td colspan="4" class="hint">暂未选择检查项目</td></tr>'}</tbody></table>`;
+  const bookings = orderRows.filter(row => examGroup(row.code) === "imaging");
+  $("orderBookings").innerHTML = bookings.length ? "<h3>影像预约</h3>" + bookings.map(bookingForm).join("") : "";
+  renderExamChecks();
   updateOrderButtons();
 }
 
-function bindRow(el, row, enabled) {
-  const deptCombo = el.querySelector('.combo[data-field="dept"]');
-  const examCombo = el.querySelector('.combo[data-field="exam"]');
-  setupCombo(deptCombo, {
-    options: comboOptionsFor(row, "dept"),
-    selectedLabel: row.dept || "",
-    placeholder: "点击选择或输入科室",
-    disabled: !enabled,
-    onSelect: (value) => {
-      if (row.dept === value) return;
-      row.dept = value;
-      row.code = "";
-      row.slot = "";
-      row.date = defaultSlotDate();
-      row.locked = false;
-      renderOrderRows();
-      renderExamChecks();
-      const next = document.querySelector(`.order-row[data-key="${row.key}"] .combo[data-field="exam"] .combo-input`);
-      if (next) {
-        suppressComboOpen = true;
-        next.focus();
-        suppressComboOpen = false;
-      }
-    },
-  });
-  setupCombo(examCombo, {
-    options: comboOptionsFor(row, "exam"),
-    selectedLabel: row.code ? (BY_CODE[row.code]?.name || row.code) : "",
-    placeholder: row.dept ? "点击选择或输入项目" : "请先选择执行科室",
-    disabled: !enabled || !row.dept,
-    onSelect: (value) => {
-      row.code = value;
-      if (examGroup(value) === "imaging") {
-        if (!row.date) row.date = defaultSlotDate();
-      } else {
-        row.slot = "";
-      }
-      renderOrderRows();
-      renderExamChecks();
-      if (examGroup(value) === "imaging") {
-        const sel = document.querySelector(`.order-row[data-key="${row.key}"] .slot-time`);
-        sel?.focus();
-      }
-    },
-  });
-  const dateInput = el.querySelector(".slot-date");
-  const timeSel = el.querySelector(".slot-time");
-  if (dateInput) dateInput.onchange = () => { row.date = dateInput.value; renderOrderRows(); };
-  if (timeSel) timeSel.onchange = () => { row.slot = timeSel.value; renderOrderRows(); };
-  const rm = el.querySelector(".row-remove");
-  if (rm) rm.onclick = () => {
-    if (!enabled) return;
-    orderRows = orderRows.filter((r) => r.key !== row.key);
-    if (!orderRows.length) orderRows.push(newRow());
+$("examTree").onclick = event => {
+  const button = event.target.closest("[data-dept]");
+  if (!button) return;
+  activeDept = button.dataset.dept;
+  $("examSearch").value = "";
+  renderCatalog();
+  $("examGrid").scrollTop = 0;
+};
+$("examSearch").oninput = () => {
+  renderCatalog();
+  $("examGrid").scrollTop = 0;
+};
+$("dismissPatientAlert").onclick = () => { $("patientAlert").hidden = true; };
+
+function confirmConditions(rows) {
+  const patient = patients.find(p => p.patient_id === currentPatient);
+  if (!patient || !rows.length) return;
+  const needed = neededConditionsFor(rows.map(row => row.code));
+  const fields = CATALOG.conditions.filter(c => needed.has(c.condition_id));
+  if (!fields.length) return;
+  const dialog = $("conditionDialog");
+  const form = $("conditionForm");
+  $("conditionContext").textContent = [patient.name, patient.visit_no, rows.map(row => BY_CODE[row.code].name).join("、")].filter(Boolean).join(" · ");
+  $("conditionFields").innerHTML = fields.map(({condition_id: id, name, assessment}) =>
+    `<fieldset><legend>${esc(name)}</legend><div class="hint">${esc(assessment)}</div>
+      ${[true, false].map(value => `<label><input type="radio" name="${esc(id)}" required value="${value}"
+        ${preparation[id] === value ? "checked" : ""}>${value ? "已满足" : "未满足"}</label>`).join("")}
+    </fieldset>`).join("");
+  $("conditionNote").textContent = "同一条件适用于本单所有相关项目。取消将移除本次选择的受限项目。" +
+    (needed.has("S01") ? "空腹项目还需患者本人确认后才能取号。" : "");
+  const cancel = () => {
+    orderRows = orderRows.filter(row => !rows.includes(row));
+    dialog.close();
     renderOrderRows();
-    renderExamChecks();
   };
+  $("conditionCancel").onclick = cancel;
+  dialog.oncancel = event => { event.preventDefault(); cancel(); };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (patient.patient_id !== currentPatient) return;
+    for (const [id, value] of new FormData(form)) preparation[id] = value === "true";
+    dialog.close();
+    renderSelection();
+  };
+  dialog.showModal();
 }
+
+$("examGrid").onchange = ({target}) => {
+  const code = target.value;
+  if (target.checked) {
+    orderRows.push({ key: ++rowSeq, dept: BY_CODE[code].department, code, date: defaultSlotDate(), slot: "", locked: false });
+  } else {
+    orderRows = orderRows.filter(row => row.code !== code);
+  }
+  renderSelection();
+  if (target.checked && neededConditionsFor([code]).size) {
+    if (currentPatient) confirmConditions([orderRows.at(-1)]);
+    else $("patientAlert").hidden = false;
+  }
+};
+$("selectedExams").onclick = event => {
+  const key = event.target.dataset.remove;
+  if (!key) return;
+  orderRows = orderRows.filter(row => row.key !== Number(key));
+  renderOrderRows();
+};
+$("orderBookings").onchange = ({target}) => {
+  const row = orderRows.find(r => r.key === Number(target.closest("[data-key]").dataset.key));
+  if (!row || row.locked) return;
+  if (target.type === "date") row.date = target.value;
+  else row.slot = target.value;
+  updateOrderButtons();
+};
+$("clearOrder").onclick = () => {
+  orderRows = orderRows.filter(row => row.locked);
+  preparation = {};
+  confirmedChecks.clear();
+  renderOrderRows();
+};
 
 function neededConditionsFor(codes) {
   const codeSet = new Set(codes);
@@ -1513,6 +1428,7 @@ function renderExamChecks() {
       </select></label>`).join("") + records.map((rule) => `<label class="hint">
       <input type="checkbox" data-rule="${esc(rule.rule_id)}"> 已确认${esc(rule.before_node)}（${esc(rule.timing)}）
     </label>`).join("");
+  panel.querySelectorAll("input,select").forEach(el => { el.disabled = issuingOrder; });
   panel.querySelectorAll("[data-condition]").forEach((select) => {
     const code = select.dataset.condition;
     select.value = code in preparation ? String(preparation[code]) : "";
@@ -1529,20 +1445,6 @@ function renderExamChecks() {
       else confirmedChecks.delete(code);
     };
   });
-}
-
-function addOrderRow() {
-  if (!currentPatient || issuingOrder) return;
-  const last = orderRows[orderRows.length - 1];
-  if (last && !last.dept && !last.code) {
-    document.querySelector(`.order-row[data-key="${last.key}"] .combo[data-field="dept"] .combo-input`)?.focus();
-    return;
-  }
-  const row = newRow();
-  orderRows.push(row);
-  renderOrderRows();
-  const input = document.querySelector(`.order-row[data-key="${row.key}"] .combo[data-field="dept"] .combo-input`);
-  input?.focus();
 }
 
 async function issueOrder() {
@@ -1591,7 +1493,6 @@ async function issueOrder() {
     issuingOrder = false;
     if (route.view === "doctor" && route.dept) {
       renderOrderRows();
-      renderExamChecks();
     }
   }
 }
@@ -1881,7 +1782,7 @@ $("orderModal").addEventListener("click", (event) => {
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
 });
 
-$("addOrderRow").onclick = addOrderRow;
+
 $("issueOrder").onclick = issueOrder;
 document.querySelectorAll(".ptab").forEach((btn) => {
   btn.onclick = () => {
