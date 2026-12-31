@@ -1079,7 +1079,6 @@ async function renderDoctor() {
   confirmedChecks = new Set();
   renderPatientTabs();
   renderPatientList();
-  renderPatientInfo();
   renderOrderRows();
 
   await loadDeptPatients();
@@ -1126,7 +1125,6 @@ async function loadDeptPatients(quiet) {
   }
   renderPatientTabs();
   renderPatientList();
-  renderPatientInfo();
 }
 
 function renderPatientTabs() {
@@ -1143,6 +1141,10 @@ function renderPatientTabs() {
 
 function renderPatientList() {
   const box = $("patients");
+  const current = patients.find(p => p.patient_id === currentPatient);
+  $("orderPatient").textContent = current
+    ? `${current.name} · ${current.visit_no}`
+    : "请从左侧选择患者";
   if (!doctorDept) return;
   const list = patients.filter((p) => (patientTab === "issued" ? p.status === "issued" : p.status !== "issued"));
   if (!list.length) {
@@ -1155,16 +1157,14 @@ function renderPatientList() {
     const st = p.status === "issued"
       ? '<span class="st done">已开单</span>'
       : '<span class="st wait">待诊</span>';
-    const line = p.prescription
-      ? "医嘱：" + p.prescription.items.map((c) => (BY_CODE[c] || {}).name || c).join("、")
-      : "主诉：" + (p.chief_complaint || "—");
-    return `<button type="button" class="patient-card ${on ? "on" : ""}" data-pid="${esc(p.patient_id)}">
+    return `<button type="button" class="patient-card ${on ? "on" : ""}" aria-pressed="${on}" data-pid="${esc(p.patient_id)}">
       <div class="row1">
         <span class="pname">${esc(p.name)}</span>
         <span class="pmeta">${esc(p.visit_no || "")} · ${p.age} 岁 · ${esc(p.gender)}</span>
         ${st}
       </div>
-      <div class="chief">${esc(line)}</div>
+      <div class="chief">主诉：${esc(p.chief_complaint || "—")}</div>
+      ${p.prescription ? patientOrderSummary(p, on) : ""}
     </button>`;
   }).join("");
 
@@ -1173,32 +1173,20 @@ function renderPatientList() {
   });
 }
 
-function renderPatientInfo() {
-  const box = $("patientInfo");
-  const p = patients.find((x) => x.patient_id === currentPatient);
-  if (!p) {
-    box.innerHTML = '<span class="hint">请选择患者查看就诊信息。选择已开单患者时将载入原检查单。</span>';
-    return;
-  }
+function patientOrderSummary(p, selected) {
   const rxInfo = p.prescription;
-  const taken = p.tickets || {};
-  let rxHtml = "";
-  if (rxInfo) {
-    const chips = (rxInfo.items || []).map((c) => {
-      const e = BY_CODE[c] || { name: c, department: "—" };
-      const booking = p.imaging_bookings?.[c];
-      const extra = booking ? " · " + booking.slot_start.replace("T", " ") : "";
-      const tk = taken[c] != null ? " · 已取 " + taken[c] + " 号" : "";
-      return `<span class="rx-chip">${esc(e.name)}<small>${esc(e.department)}${esc(extra)}${esc(tk)}</small></span>`;
-    }).join("");
-    rxHtml = `<div class="info-rx"><span class="hint">已开单（${esc(rxInfo.created_at || "—")}）：</span>${chips}</div>`;
+  const items = rxInfo.items || [];
+  if (!selected) {
+    return `<div class="chief">医嘱：${esc(items.map(c => BY_CODE[c]?.name || c).join("、"))}</div>`;
   }
-  box.innerHTML = `
-    <div class="visit-line">
-      <strong>${esc(p.name)}</strong><span>${esc(p.gender)}　${p.age} 岁</span>
-      <span>${esc(p.visit_no || "—")}</span><span>主诉：${esc(p.chief_complaint || "—")}</span>
-    </div>
-    ${rxHtml}`;
+  const details = items.map(code => {
+    const exam = BY_CODE[code] || { name: code, department: "—" };
+    const start = p.imaging_bookings?.[code]?.slot_start;
+    const ticket = p.tickets?.[code];
+    const meta = [exam.department, start?.replace("T", " "), ticket != null ? `已取 ${ticket} 号` : ""];
+    return `<span>${esc(exam.name)}<small>${esc(meta.filter(Boolean).join(" · "))}</small></span>`;
+  }).join("");
+  return `<div class="info-rx">已开单 · ${esc(rxInfo.created_at || "—")}${details}</div>`;
 }
 
 function selectPatient(pid) {
@@ -1230,7 +1218,6 @@ function selectPatient(pid) {
   }
   renderPatientTabs();
   renderPatientList();
-  renderPatientInfo();
   renderOrderRows();
   if (keepDraft) confirmConditions(orderRows.filter(row => neededConditionsFor([row.code]).size));
 }

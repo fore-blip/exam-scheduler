@@ -5,22 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#499fff">
 <title>门诊检查路线规划 · 交大一附院</title>
-<link rel="stylesheet" href="/style.css?v=20261230-checks">
+<link rel="stylesheet" href="/style.css?v=patient-rows-2">
 </head>
 <body>
 
-<aside class="sidenav" aria-label="主导航">
-  <nav class="viewtabs" id="viewTabs" aria-label="系统导航">
-    <a data-view="user" href="/">患者端</a>
-    <a data-view="doctor" href="/doctor">医生端</a>
-    <a data-view="queues" href="/queues">模拟叫号</a>
-  </nav>
-</aside>
-
-<h1 class="page-title">门诊检查路线规划</h1>
 <header class="topbar">
   <div class="topbar-inner">
     <img class="brand" src="/hospital.png" width="458" height="69" alt="西安交通大学第一附属医院">
+    <h1 class="page-title">门诊检查路线规划</h1>
+    <nav class="viewtabs" id="viewTabs" aria-label="系统导航">
+      <a data-view="user" href="/">患者端</a>
+      <a data-view="doctor" href="/doctor">医生端</a>
+      <a data-view="queues" href="/queues">队列</a>
+    </nav>
   </div>
 </header>
 
@@ -176,15 +173,10 @@
         </aside>
 
         <div class="doctor-main">
-          <!-- 顶部：患者个人信息 -->
-          <section class="panel patient-info-card" id="patientInfo" aria-live="polite">
-            <div class="empty"><b>请从左侧选择一位患者</b><p>选择后这里显示患者个人信息，下方可为其开具检查。</p></div>
-          </section>
-
-          <!-- 下方：开具检查 -->
           <section class="panel" id="orderPanel">
             <div class="panel-head">
               <h2>开具检查</h2>
+              <span class="hint" id="orderPatient" aria-live="polite"></span>
             </div>
             <fieldset id="orderDesk" disabled>
               <section>
@@ -219,7 +211,7 @@
     <div id="regularQueueDashboard"></div>
   </section>
   <section id="viewImagingQueues" hidden>
-    <nav class="crumb"><a href="/queues">← 返回模拟叫号</a></nav>
+    <nav class="crumb"><a href="/queues">← 返回队列</a></nav>
     <section class="panel">
       <div class="panel-head imaging-queue-head">
         <h2>影像预约明细</h2>
@@ -234,7 +226,7 @@
   <section class="panel" id="viewNotFound" hidden>
     <div class="empty">
       <b>页面不存在</b>
-      <p>请通过左侧导航选择页面。</p>
+      <p>请通过顶部导航选择页面。</p>
     </div>
   </section>
 </main>
@@ -265,6 +257,6 @@
     </div>
   </form>
 </dialog>
-<script src="/app.js?v=20261230-checks"></script>
+<script src="/app.js?v=patient-rows-2"></script>
 </body>
 </html>

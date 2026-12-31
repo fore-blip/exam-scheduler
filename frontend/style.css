@@ -14,12 +14,10 @@
     --idle:#D8DDE5;
     --warn:#B45309;
     --radius:14px;
-    --sidenav-w:116px;
   }
   *{box-sizing:border-box}
   html,body{margin:0;padding:0}
   body{
-    padding-left:var(--sidenav-w);
     background:var(--bg);
     color:var(--text);
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
@@ -31,16 +29,13 @@
   button{font-family:inherit;font-size:14px;cursor:pointer;border:none;background:none;color:inherit}
 
 
-  .page-title{
-    margin:0;background:#499fff;color:white;text-align:center;
-    font-size:20px;line-height:54px;letter-spacing:1px;
-  }
-  .topbar{position:sticky;top:0;z-index:20;background:white;border-bottom:1px solid var(--line)}
+  .page-title{font-size:20px;letter-spacing:1px;text-align:center;color:#175493}
+  .topbar{position:sticky;top:0;z-index:20;background:white;border-top:4px solid #368ce4;border-bottom:1px solid var(--line)}
   .topbar-inner{
-    max-width:1040px;margin:auto;padding:13px 24px;
-    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    display:grid;grid-template-columns:1fr auto 1fr;align-items:center;
+    padding:11px 20px;gap:16px;
   }
-  .brand{width:320px;max-width:100%;height:auto}
+  .brand{width:300px;max-width:100%;height:auto}
   #subtle{margin:0 0 16px;color:#58718e;font-size:13px;display:flex;align-items:center;gap:9px}
   #subtle::before{content:"";width:7px;height:7px;border-radius:50%;background:#81b7f5;flex:none}
   :focus-visible{outline:3px solid #77b5ff;outline-offset:3px}
@@ -283,28 +278,14 @@
   }
 
   /* ==================== 系统导航 ==================== */
-  .viewtabs{display:flex;gap:8px}
+  .viewtabs{display:flex;gap:8px;justify-self:end}
   .viewtabs a{
-    font-size:14px;padding:7px 16px;border:1px solid #bfd9ff;border-radius:8px;
+    font-size:15px;min-width:84px;padding:8px 16px;border:1px solid #bfd9ff;border-radius:8px;
     background:var(--accent-soft);color:#1967d4;text-decoration:none;
     white-space:nowrap;text-align:center;transition:.15s;
   }
   .viewtabs a:hover{border-color:var(--accent)}
   .viewtabs a.on{background:var(--accent);border-color:var(--accent);color:white;font-weight:600}
-
-  /* 左侧固定导航栏：三项系统入口改为纵向一列 */
-  .sidenav{
-    position:fixed;inset:0 auto 0 0;z-index:40;
-    width:var(--sidenav-w);padding:18px 12px;
-    background:#fff;border-right:1px solid var(--line);
-    display:flex;flex-direction:column;
-  }
-  .sidenav .viewtabs{flex-direction:column;gap:8px;width:100%}
-  .sidenav .viewtabs a{
-    display:block;width:100%;padding:11px 6px;
-    font-size:14px;line-height:1.35;
-  }
-  .sidenav .viewtabs a:focus-visible{outline-offset:2px}
 
   .queue-dashboard{display:block;width:100%;height:460px;border:0}
   .imaging-queue-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:12px}
@@ -317,12 +298,13 @@
   .imaging-queue-period h3{font-size:14px;margin:0 0 8px}
   .imaging-queue-period h3 span{margin-left:8px;font-weight:400}
 
+  @media(min-width:701px) and (max-width:930px){
+    .topbar-inner{grid-template-columns:1fr auto}
+    .page-title{display:none}
+  }
   @media(max-width:700px){
-    :root{--sidenav-w:88px}
-    .sidenav{padding:14px 8px}
-    .sidenav .viewtabs a{padding:10px 2px;font-size:12.5px}
-    .page-title{font-size:18px;line-height:46px}
-    .topbar-inner{flex-direction:column;gap:10px;padding:10px 14px}
+    .page-title{display:none}
+    .topbar-inner{display:flex;flex-direction:column;gap:10px;padding:10px 14px}
     .brand{width:260px}
     .viewtabs{width:100%}
     .viewtabs a{flex:1;padding:7px 4px}
@@ -345,15 +327,15 @@
   .rx-item .dp{font-size:11px;color:#426C9E;margin-left:auto}
 
   /* ==================== 医生端 ==================== */
-  .patient-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+  .patient-list{display:flex;flex-direction:column;overflow:auto;min-height:0}
   .patient-card{
-    text-align:left;border:1.5px solid var(--line);border-radius:11px;background:#fff;
-    padding:12px 14px;cursor:pointer;transition:.15s;font:inherit;width:100%;
+    flex:none;width:100%;text-align:left;overflow-wrap:anywhere;
+    padding:13px 14px;background:white;border:0;border-bottom:1px solid var(--line);
   }
-  .patient-card:hover{border-color:#C9D2DE;box-shadow:0 3px 10px rgba(22,32,44,.06)}
-  .patient-card.on{border-color:var(--accent);background:var(--accent-soft)}
-  .patient-card .row1{display:flex;align-items:baseline;gap:8px}
-  .patient-card .pname{font-size:14px;font-weight:500}
+  .patient-card:focus-visible{outline-offset:-3px}
+  .patient-card:hover{background:#f5f9ff}
+  .patient-card.on{background:var(--accent-soft);box-shadow:inset 3px 0 var(--accent)}
+  .patient-card .row1{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 7px}
   .patient-card .pmeta{font-size:11.5px;color:var(--muted)}
   .patient-card .chief{font-size:12.5px;color:#5A6B7F;margin-top:6px;line-height:1.55}
   .patient-card .st{font-size:11px;padding:1px 7px;border-radius:5px;margin-left:auto}
@@ -627,29 +609,34 @@
   .rx-item .tk-tag{margin-left:0}
 
   /* ==================== 医生端：左侧患者列表 + 右侧开单 ==================== */
-  .doctor-layout{display:grid;grid-template-columns:264px minmax(0,1fr);gap:18px;align-items:start}
-  .patient-side{position:sticky;top:74px;padding:16px 14px;margin-bottom:0}
-  .patient-side .panel-head{margin-bottom:10px}
-  .patient-side .panel-head h2{font-size:15px}
-  .patient-tabs{display:flex;gap:4px;margin-bottom:12px;background:#EEF2F7;border-radius:10px;padding:4px}
-  .ptab{flex:1;padding:7px 4px;border-radius:8px;font-size:13px;color:var(--muted);text-align:center;transition:.15s;white-space:nowrap}
+  .doctor-layout{display:grid;grid-template-columns:clamp(232px,17vw,280px) minmax(0,1fr);gap:14px;align-items:start}
+  .patient-side{padding:0;margin:0;border-radius:0;align-self:stretch;display:flex;flex-direction:column;min-width:0}
+  .patient-side .panel-head{margin:0;padding:13px 14px}
+  .patient-side .panel-head h2{font-size:16px}
+  .patient-tabs{display:flex;background:#f5f7fa;border-block:1px solid var(--line)}
+  .ptab{flex:1;padding:9px 4px;font-size:13px;color:var(--muted);white-space:nowrap}
   .ptab .cnt{font-size:11px;margin-left:2px;color:var(--faint)}
   .ptab:hover{color:var(--accent)}
-  .ptab.on{background:#fff;color:var(--accent);font-weight:600;box-shadow:0 1px 3px rgba(22,32,44,.08)}
+  .ptab.on{background:#fff;color:var(--accent);font-weight:600;box-shadow:inset 0 -2px var(--accent)}
   .ptab.on .cnt{color:var(--accent)}
-  .patient-side .patient-list{display:flex;flex-direction:column;gap:8px}
-  .patient-side .patient-card{padding:10px 12px}
-  .patient-side .patient-card .row1{flex-wrap:wrap;gap:4px 8px}
-  .patient-side .patient-card .st{margin-left:0}
-  .patient-side .empty{padding:22px 6px}
+  .patient-card .pname{font-size:15px;font-weight:600}
+  .patient-side .empty{padding:22px 12px}
   .patient-side .empty p{font-size:12px}
   .doctor-main{min-width:0}
-
-  .patient-info-card{padding:18px 22px}
-  .patient-info-card .empty{padding:16px 0}
-  .info-rx{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-  .rx-chip{display:inline-flex;align-items:baseline;gap:5px;font-size:12px;padding:3px 9px;border-radius:6px;background:var(--accent-soft);color:#174F9C}
-  .rx-chip small{font-size:11px;color:#426C9E;font-weight:400}
+  .info-rx{margin-top:10px;font-size:12px;color:#436685}
+  .info-rx span,.info-rx small{display:block}
+  .info-rx span{margin-top:5px;font-size:13px;color:var(--text)}
+  .info-rx small{font-size:12px;color:var(--muted)}
+  #orderPatient{color:#285589;font-size:14px}
+  @media(min-width:801px){
+    .doctor-layout{min-height:calc(100dvh - 140px)}
+    .patient-list{height:0;flex:1}
+    .doctor-main{align-self:stretch;display:flex;flex-direction:column}
+    #orderPanel{margin-bottom:0;flex:1;display:flex;flex-direction:column}
+    #orderPanel .order-footer{margin-top:auto}
+    #orderDesk{margin-bottom:14px}
+    main:has(#viewDoctor:not([hidden]) #doctorDept:not([hidden])) + .build{display:none}
+  }
 
   /* 医生工作台 */
   #patientAlert{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:60;
@@ -663,21 +650,26 @@
   #conditionFields legend{font-weight:600}
   #conditionFields label{display:inline-flex;align-items:center;gap:5px;margin:10px 20px 0 0;cursor:pointer}
   #conditionFields input{margin:0;accent-color:var(--accent)}
-  body:has(#doctorDept:not([hidden])) :is(main,.topbar-inner){max-width:1560px}
-  .visit-line{display:flex;align-items:center;gap:8px 20px;flex-wrap:wrap;overflow-wrap:anywhere}
-  .visit-line strong{font-size:18px}
-  .visit-line span:last-child{border-left:1px solid var(--line);padding-left:16px}
-  #patientInfo{padding:13px 20px;margin-bottom:14px}
-  #orderPanel{padding:16px 20px;container-type:inline-size;--grid:#cfd8e3}
+  main:has(#viewDoctor:not([hidden]) #doctorDept:not([hidden])){
+    max-width:none;padding:14px 16px 10px;
+  }
+  @media(min-width:1100px){
+    main:has(#viewDoctor:not([hidden]) #doctorDept:not([hidden])) #subtle{
+      float:right;margin:3px 0 0 12px;
+    }
+  }
+  #orderPanel{padding:14px 16px;border-radius:6px;container-type:inline-size;--grid:#cfd8e3}
   #orderPanel .panel-head{padding-bottom:10px;border-bottom:1px solid #aebac9;margin-bottom:14px}
   #orderPanel .btn{border-radius:4px;min-width:86px}
   #orderDesk,.rx-booking{min-width:0;margin:0;border:0;padding:0}
-  #orderDesk{display:grid;grid-template-columns:16% 45% 39%;font-size:14px;accent-color:var(--accent)}
+  #orderDesk{display:grid;grid-template-columns:clamp(125px,14cqw,185px) minmax(0,1fr) clamp(300px,33cqw,490px);font-size:14px;accent-color:var(--accent)}
   #orderDesk section{min-width:0;padding-right:16px}
   #orderDesk section+section{border-left:1px solid var(--grid);padding-left:16px}
   #orderDesk section:last-child{padding-right:0}
   #orderDesk h3{font-size:16px;margin-bottom:10px}
   #examTree,#examGrid,#selectedExams,#orderBookings{overflow:auto;max-height:370px}
+  #examGrid{max-height:clamp(290px,calc(100vh - 372px),660px)}
+  #examTree{max-height:clamp(350px,calc(100vh - 326px),710px)}
   #examTree button{width:100%;padding:9px 8px;display:flex;align-items:center;justify-content:space-between;border-left:3px solid transparent}
   #examTree small,.order-group small{color:var(--muted);font-size:11px}
   #examTree button[aria-pressed=true]{background:#e5f0ff;border-color:var(--accent);color:#145ab7;font-weight:600}
@@ -731,10 +723,9 @@
   .imaging-item .dept{font-size:11.5px;padding:1px 8px;border-radius:5px;background:#F1F4F8;color:#5A6B7F;margin-left:6px;font-weight:400}
   .imaging-item .tk-tag{margin-left:6px}
 
-  @media(max-width:1080px){
+  @media(max-width:800px){
     .doctor-layout{grid-template-columns:1fr}
-    .patient-side{position:static}
-    .patient-side .patient-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+    .patient-side .patient-list{max-height:190px}
   }
   @media(max-width:560px){
     #regDepts,#doctorDepts{grid-template-columns:1fr}
